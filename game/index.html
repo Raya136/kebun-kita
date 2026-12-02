@@ -37,9 +37,58 @@
 'use strict';
 /* =====================================================================
    KEBUN KITA — game berkebun top-down 2D (satu file, offline, Canvas 2D)
-   Struktur: CONFIG/DATA -> STATE -> AUDIO -> SISTEM -> SAVE ->
-             INPUT -> RENDER -> GAME LOOP
    Semua grafis digambar lewat kode; semua suara disintesis WebAudio.
+   Nol request jaringan, tanpa library / aset eksternal.
+
+   DAFTAR ISI (bagian & sistem dalam file ini):
+     1. CONFIG / DATA ......... konstanta balance, tabel tanaman (CROPS),
+                                musim (SEASONS), upgrade toko (UPGRADES),
+                                kualitas panen (QUALITY), tingkat penyiram
+                                (CAN_TIERS), pesanan pasar (ORDER),
+                                pencapaian (ACHIEVEMENTS), palet warna (PAL)
+     2. STATE ................. state permainan (S), newGame(), grid bedeng
+     3. UTILITAS .............. clamp/lerp/rand, geometri grid, inventaris,
+                                notifikasi toast (anti-tumpuk)
+     4. AUDIO ................. AudioSys: efek, bunyi kentongan notifikasi,
+                                musik ambient ala gamelan (WebAudio)
+     5. SISTEM: WAKTU & MUSIM . siklus hari 120 dtk, 4 musim x 7 hari
+     6. SISTEM: CUACA ......... cerah / hujan / kemarau / badai (+peringatan)
+     7. SISTEM: TANAMAN ....... pertumbuhan, kelembapan, perawatan air
+                                (menentukan kualitas 1-3 bintang), penyiram
+                                otomatis
+     8. SISTEM: HAMA .......... ulat & belalang menyerang, diusir pemain
+     9. SISTEM: EKONOMI & TOKO  harga bibit harian, beli bibit/upgrade
+                                (termasuk penyiram Kayu/Tembaga/Emas), jual
+                                hasil per kualitas, XP & level, kemenangan
+    10. SISTEM: QUEST ......... quest harian berhadiah koin
+    11. SISTEM: PESANAN PASAR . pedagang meminta jenis + jumlah + bintang
+                                dengan bonus koin besar, ganti tiap hari,
+                                dipenuhi dengan E di dekat kotak jual
+    12. SISTEM: HEWAN ......... kucing kebun mengejar hama (tidak
+                                mengganggu gameplay)
+    13. SISTEM: PENCAPAIAN & TUTORIAL  toast pencapaian, tutorial 3 langkah
+                                yang bisa dilewati
+    14. SAVE / LOAD ........... auto-save localStorage berversi (v3),
+                                migrasi aman dari save lama (v1/v2),
+                                save rusak -> reset aman ke game baru
+    15. AKSI PEMAIN ........... tanam / siram (area per tingkat penyiram) /
+                                panen (bintang) / usir hama / jual & penuhi
+                                pesanan, gerak
+    16. MODE DEMO ............. F9 siang penuh, F8 akhir permainan,
+                                F7 malam hujan + hama (untuk screenshot);
+                                state selalu direset dulu sebelum diisi
+    17. INPUT ................. keyboard + mouse (klik, hover, roda mouse)
+    18. RENDER ................ latar & dekorasi nusantara (lumbung),
+                                bedeng & tanaman 3 tahap, petani bertopi
+                                caping + penyiram per tingkat, hama, kucing,
+                                rumah kaca, partikel, daun gugur, lentera &
+                                kunang-kunang malam, overlay langit, HUD
+                                (koin/level, kalender musim, quest, pesanan
+                                pasar, hotbar bibit + panen berbintang),
+                                tooltip petak, daftar jual, toko, bantuan,
+                                tutorial, kemenangan
+    19. GAME LOOP ............. requestAnimationFrame + delta time
+    20. INISIALISASI .......... muat save / mulai baru, jalankan loop
    ===================================================================== */
 
 /* ============================ CONFIG / DATA ============================ */
@@ -57,7 +106,24 @@ const CONFIG = {
   DRAIN: { rendah: 0.45, sedang: 0.75, tinggi: 1.10 },
   LAND_STAGES: [6, 8, 10],         // ukuran grid per tahap perluasan
   CAPACITY: { normal: 99, gudang: 300 },
+  SAVE_VERSION: 3,                 // versi format save (v1/v2 lama dimigrasi aman)
+  // Pesanan Pasar: bonus koin = nilai jual pesanan x BONUS_MULT (di atas harga jual).
+  ORDER: { bonusMult: 1.5, qtyMin: 2, qtyMax: 5 },
+  // Kualitas panen 1-3 bintang: pengali harga jual & ambang skor perawatan.
+  QUALITY: {
+    mult: [1.0, 1.25, 1.6],        // bintang 1 / 2 / 3
+    star3At: 0.95,                 // skor perawatan >= ini -> 3 bintang
+    star2At: 0.70,                 // skor perawatan >= ini -> 2 bintang
+    fertBonus: 0.25,               // bonus skor bila tanaman dipupuk
+  },
 };
+
+// Tingkat penyiram (watering can): area siram & warna kaleng per tingkat.
+const CAN_TIERS = [
+  { nama:'Kayu',    area:'1 petak',        body:'#b08a5a', dark:'#8a6a42', light:'#d3b183' },
+  { nama:'Tembaga', area:'plus 5 petak',   body:'#c47a4a', dark:'#9a5a30', light:'#e2a878' },
+  { nama:'Emas',    area:'area 3x3',       body:'#f2b63d', dark:'#c9922e', light:'#ffd97a' },
+];
 
 // Tabel tanaman: tumbuh (hari), harga bibit, harga jual, kebutuhan air,
 // musim unggulan (harga jual +25%), level buka, warna khas.
@@ -90,6 +156,20 @@ const UPGRADES = [
   { id:'penyiram',   nama:'Penyiram Otomatis',  harga:200, level:3, sekali:true,  ket:'Menyiram tanah kering sendiri' },
   { id:'lahan2',     nama:'Perluas Lahan 10x10',harga:300, level:5, sekali:true,  ket:'Grid kebun 8x8 → 10x10' },
   { id:'rumahkaca',  nama:'Rumah Kaca',         harga:500, level:6, sekali:true,  ket:'Kebal badai, tanah lebih lembap' },
+  { id:'can2',       nama:'Penyiram Tembaga',   harga:180, level:3, sekali:true,  ket:'Siram pola plus 5 petak sekaligus' },
+  { id:'can3',       nama:'Penyiram Emas',      harga:450, level:5, sekali:true,  ket:'Siram area 3x3 sekaligus' },
+];
+
+// Pencapaian: toast sekali seumur permainan saat syarat tercapai.
+const ACHIEVEMENTS = [
+  { id:'panen1',  nama:'Panen Pertama',        ket:'Panen tanaman pertamamu' },
+  { id:'bintang3',nama:'Panen Bintang 3',      ket:'Panen hasil kualitas ★★★' },
+  { id:'panen25', nama:'Petani Rajin',         ket:'Total 25 kali panen' },
+  { id:'level5',  nama:'Kebun Berkembang',     ket:'Capai Level 5' },
+  { id:'level10', nama:'Petani Legendaris',    ket:'Capai Level 10' },
+  { id:'pesanan1',nama:'Sahabat Pedagang',     ket:'Penuhi pesanan pasar pertama' },
+  { id:'kaca',    nama:'Rumah Kaca Berdiri',   ket:'Bangun Rumah Kaca' },
+  { id:'koin1000',nama:'Kaya Raya',            ket:'Pegang 1000 koin sekaligus' },
 ];
 
 const PAL = {
@@ -102,7 +182,12 @@ const PAL = {
 /* ================================ STATE ================================ */
 let S = null; // seluruh state permainan (diisi oleh newGame()/loadGame())
 
-function emptyPlot() { return { crop:null, growth:0, moisture:0.5, fertilized:false }; }
+function emptyPlot() {
+  // careGood/careTotal: akumulasi waktu tanah cukup air vs total waktu tumbuh
+  // (dipakai menghitung kualitas panen 1-3 bintang).
+  return { crop:null, growth:0, moisture:0.5, fertilized:false, careGood:0, careTotal:0 };
+}
+function emptyHarvest() { return [0, 0, 0]; } // [bintang1, bintang2, bintang3]
 
 function makeGrid(n, old) {
   const g = [];
@@ -117,7 +202,7 @@ function makeGrid(n, old) {
 
 function newGame() {
   const seeds = {}, harvest = {};
-  CROPS.forEach(c => { seeds[c.id] = 0; harvest[c.id] = 0; });
+  CROPS.forEach(c => { seeds[c.id] = 0; harvest[c.id] = emptyHarvest(); });
   seeds.wortel = 5; seeds.tomat = 3;
   return {
     coins: 50, xp: 0, level: 1, totalHarvests: 0,
@@ -125,16 +210,21 @@ function newGame() {
     weather: 'cerah', weatherT: 0, stormWarned: false,
     landStage: 0, grid: makeGrid(CONFIG.LAND_STAGES[0], null),
     seeds, harvest, fertilizer: 0,
+    canTier: 1,                                     // tingkat penyiram: 1 Kayu, 2 Tembaga, 3 Emas
     selected: 0,                                    // indeks bibit terpilih (hotbar)
     upgrades: { penyiram:false, gudang:false, rumahkaca:false },
     player: { x: 640, y: 580, dir: 1, walk: 0, moving:false, target:null, waterT: 0 },
     pests: [], pestTimer: 25,
     quests: [], shopPrices: {}, shopTrend: {},
+    order: null,                                    // pesanan pasar hari ini
+    animal: { x: 340, y: 520, tx: 340, ty: 520, t: 0, dir: 1, moving: false }, // kucing kebun
+    achievements: {},                               // id pencapaian yang sudah didapat
+    tutorialStep: 0, tutorialDone: false,           // tutorial 3 langkah (0..2, lalu selesai)
     particles: [], floats: [], notes: [],
     shopOpen: false, helpOpen: true, victory: false, victoryShown: false,
     muted: false, time: 0, saveTimer: 0, resetArm: 0,
     mouse: { x: 0, y: 0 }, uiButtons: [],
-    rainDrops: [], fireflies: [], sprinklerFxT: 0,
+    rainDrops: [], fireflies: [], leaves: [], sprinklerFxT: 0,
   };
 }
 
@@ -164,13 +254,29 @@ function plotAt(x, y) {
   if (r < 0 || c < 0 || r >= n || c >= n) return null;
   return { r, c };
 }
+function harvestCount(id) { // total panen satu jenis (semua kualitas)
+  const h = S.harvest[id];
+  return Array.isArray(h) ? h[0] + h[1] + h[2] : (h || 0);
+}
+function harvestBestStar(id) { // kualitas tertinggi yang dimiliki (0 = tidak ada)
+  const h = S.harvest[id];
+  if (!Array.isArray(h)) return h > 0 ? 1 : 0;
+  return h[2] > 0 ? 3 : (h[1] > 0 ? 2 : (h[0] > 0 ? 1 : 0));
+}
 function inventoryTotal() {
   let t = S.fertilizer;
-  CROPS.forEach(c => t += S.seeds[c.id] + S.harvest[c.id]);
+  CROPS.forEach(c => t += S.seeds[c.id] + harvestCount(c.id));
   return t;
 }
 function capacity() { return S.upgrades.gudang ? CONFIG.CAPACITY.gudang : CONFIG.CAPACITY.normal; }
-function notify(text, dur) { S.notes.push({ text, t: dur || 3.2 }); if (S.notes.length > 3) S.notes.shift(); }
+function notify(text, dur) {
+  // Toast yang sama beruntun digabung: cukup segarkan waktunya, maks 1 tampil.
+  const same = S.notes.find(n => n.text === text);
+  if (same) { same.t = dur || 3.2; return; }
+  S.notes.push({ text, t: dur || 3.2 });
+  if (S.notes.length > 3) S.notes.shift();
+  AudioSys.kentongan(); // bunyi kentongan untuk notifikasi
+}
 function floatText(x, y, text, color) { S.floats.push({ x, y, text, color: color || PAL.teks, t: 1.4 }); }
 function burst(x, y, color, n, speed) {
   for (let i = 0; i < n; i++) {
@@ -234,6 +340,13 @@ const AudioSys = {
     }
     if (this.rainGain) this.rainGain.gain.value = S.muted ? 0 : 0.05;
   },
+  kentongan() {
+    // Kentongan: ketukan kayu berongga (tok-tok) untuk notifikasi.
+    if (!this.ctx || S.muted) return;
+    this.tone(740, 0.07, 'triangle', 0.14, 420);
+    this.noise(0.05, 2400, 0.10);
+    this.tone(620, 0.09, 'triangle', 0.11, 380, 0.09);
+  },
   plant()  { this.tone(180, 0.12, 'sine', 0.18, 90); },
   water()  { this.noise(0.55, 1400, 0.12); },
   harvest(){ this.tone(880, 0.12, 'triangle', 0.16); this.tone(1318, 0.18, 'triangle', 0.14, null, 0.07); },
@@ -243,12 +356,20 @@ const AudioSys = {
   click()  { this.tone(700, 0.05, 'sine', 0.07); },
   error()  { this.tone(160, 0.14, 'sawtooth', 0.07); },
   music(dt) {
-    // Musik ambient prosedural: petikan pentatonik lembut sesekali.
+    // Musik ambient ala gamelan sederhana: bilah metalofon pentatonik pelog
+    // (nada + harmonik lembut) dengan gong pelan sesekali. Kalem, ikut mute.
     this.musicT -= dt;
     if (this.musicT <= 0) {
-      this.musicT = rand(2.2, 4.5);
-      const scale = [262, 294, 330, 392, 440, 523];
-      this.tone(scale[randi(0, scale.length - 1)], 1.1, 'sine', 0.035);
+      this.musicT = rand(1.6, 3.4);
+      const pelog = [262, 277, 311, 392, 415, 466, 523, 554]; // pelog-ish
+      const f = pelog[randi(0, pelog.length - 1)];
+      this.tone(f, 1.6, 'sine', 0.045);            // nada utama bilah
+      this.tone(f * 2.76, 0.5, 'sine', 0.012);     // harmonik metalik
+      this.tone(f * 5.4, 0.18, 'sine', 0.006);     // kilau awal ketukan
+      if (Math.random() < 0.14) {                  // gong pelan
+        this.tone(98, 2.6, 'sine', 0.05);
+        this.tone(147, 1.8, 'sine', 0.02);
+      }
     }
   },
 };
@@ -276,6 +397,7 @@ function updateTime(dt) {
     rollWeather();
     rollShopPrices();
     makeQuests();
+    makeOrder();
     saveGame();
   }
 }
@@ -322,7 +444,7 @@ function updateWeather(dt) {
         const chance = st < 2 ? 0.07 : 0.03;
         if (Math.random() < chance) {
           const ctr = plotCenter(r, c);
-          if (st < 2) { burst(ctr.x, ctr.y, '#7a9a4e', 8, 70); p.crop = null; p.growth = 0; notify('Badai merusak tanaman muda!'); }
+          if (st < 2) { burst(ctr.x, ctr.y, '#7a9a4e', 8, 70); p.crop = null; p.growth = 0; resetPlotCare(p); notify('Badai merusak tanaman muda!'); }
           else { p.growth = Math.max(0.4, p.growth - 0.2); burst(ctr.x, ctr.y, '#7a9a4e', 5, 60); }
         }
       });
@@ -337,6 +459,13 @@ function forEachPlot(fn) {
 
 /* ======================== SISTEM: TANAMAN ======================== */
 function cropStage(p) { return p.growth >= 1 ? 2 : (p.growth >= 0.4 ? 1 : 0); }
+function harvestQuality(p) {
+  // Kualitas 1-3 bintang dari konsistensi air + bonus pupuk.
+  const ratio = p.careTotal > 0 ? (p.careGood || 0) / p.careTotal : 1;
+  const score = ratio + (p.fertilized ? CONFIG.QUALITY.fertBonus : 0);
+  return score >= CONFIG.QUALITY.star3At ? 3 : (score >= CONFIG.QUALITY.star2At ? 2 : 1);
+}
+function resetPlotCare(p) { p.careGood = 0; p.careTotal = 0; }
 function updateCrops(dt) {
   const dayFrac = dt / CONFIG.DAY_SECONDS;
   const dryMult = (S.weather === 'kemarau' ? 2.2 : 1) * (S.upgrades.rumahkaca ? 0.7 : 1);
@@ -344,6 +473,11 @@ function updateCrops(dt) {
     if (p.crop) {
       const def = CROP_BY_ID[p.crop];
       p.moisture = clamp(p.moisture - dayFrac * CONFIG.DRAIN[def.air] * dryMult, 0, 1);
+      // Catat perawatan air: tanah >= 0.25 dianggap cukup air.
+      if (p.growth < 1) {
+        p.careTotal = (p.careTotal || 0) + dt;
+        if (p.moisture >= 0.25) p.careGood = (p.careGood || 0) + dt;
+      }
       if (p.growth < 1) {
         // Kurang air: tumbuh lambat / berhenti, tidak langsung mati.
         const waterFactor = p.moisture >= 0.25 ? 1 : (p.moisture >= 0.05 ? 0.4 : 0);
@@ -415,7 +549,7 @@ function updatePests(dt) {
       if (pest.eatT >= 4) {
         const p = S.grid[pest.target.r][pest.target.c];
         burst(ctr.x, ctr.y, '#7a9a4e', 8, 70);
-        p.crop = null; p.growth = 0; p.fertilized = false;
+        p.crop = null; p.growth = 0; p.fertilized = false; resetPlotCare(p);
         pest.target = null; pest.eatT = 0;
         notify('Hama memakan satu tanaman!');
       }
@@ -438,9 +572,10 @@ function rollShopPrices() {
     S.shopTrend[c.id] = mult > 1.03 ? 1 : (mult < 0.97 ? -1 : 0);
   });
 }
-function sellPriceOf(def) {
-  // Musim unggulan: harga jual +25%.
-  return Math.round(def.jual * (def.musim === season().nama ? 1.25 : 1));
+function sellPriceOf(def, stars) {
+  // Musim unggulan: harga jual +25%. Kualitas: bintang 1/2/3 = x1.0/x1.25/x1.6.
+  const q = CONFIG.QUALITY.mult[(stars || 1) - 1];
+  return Math.round(def.jual * (def.musim === season().nama ? 1.25 : 1) * q);
 }
 function buySeed(def) {
   const price = S.shopPrices[def.id] || def.bibit;
@@ -459,9 +594,11 @@ function buyUpgrade(u) {
   if (u.id === 'pupuk') S.fertilizer++;
   else if (u.id === 'gudang') S.upgrades.gudang = true;
   else if (u.id === 'penyiram') S.upgrades.penyiram = true;
-  else if (u.id === 'rumahkaca') { S.upgrades.rumahkaca = true; checkVictory(); }
+  else if (u.id === 'rumahkaca') { S.upgrades.rumahkaca = true; award('kaca'); checkVictory(); }
   else if (u.id === 'lahan1') expandLand(1);
   else if (u.id === 'lahan2') expandLand(2);
+  else if (u.id === 'can2') S.canTier = Math.max(S.canTier, 2);
+  else if (u.id === 'can3') S.canTier = 3;
   notify('Berhasil membeli: ' + u.nama);
   AudioSys.sell(); saveGame();
 }
@@ -471,6 +608,8 @@ function upgradeOwned(id) {
   if (id === 'rumahkaca') return S.upgrades.rumahkaca;
   if (id === 'lahan1') return S.landStage >= 1;
   if (id === 'lahan2') return S.landStage >= 2;
+  if (id === 'can2') return S.canTier >= 2;
+  if (id === 'can3') return S.canTier >= 3;
   return false;
 }
 function expandLand(stage) {
@@ -480,14 +619,14 @@ function expandLand(stage) {
 function sellAll() {
   let total = 0, count = 0;
   CROPS.forEach(c => {
-    if (S.harvest[c.id] > 0) {
-      total += S.harvest[c.id] * sellPriceOf(c);
-      count += S.harvest[c.id];
-      S.harvest[c.id] = 0;
+    for (let s = 1; s <= 3; s++) {
+      const n = S.harvest[c.id][s - 1];
+      if (n > 0) { total += n * sellPriceOf(c, s); count += n; S.harvest[c.id][s - 1] = 0; }
     }
   });
   if (count === 0) { AudioSys.error(); notify('Belum ada hasil panen untuk dijual.'); return; }
   S.coins += total;
+  if (S.coins >= 1000) award('koin1000');
   addXp(count * 2);
   questEvent('sell', count);
   questEvent('earn', total);
@@ -500,6 +639,8 @@ function addXp(n) {
   while (S.xp >= xpNeed(S.level)) {
     S.xp -= xpNeed(S.level);
     S.level++;
+    if (S.level >= 5) award('level5');
+    if (S.level >= 10) award('level10');
     notify('Naik Level ' + S.level + '!');
     AudioSys.levelup();
     burst(S.player.x, S.player.y - 20, PAL.emas, 16, 110);
@@ -537,6 +678,7 @@ function makeQuests() {
   }));
 }
 function questEvent(type, n, cropId) {
+  tutorialEvent(type);
   S.quests.forEach(q => {
     if (q.done || q.type !== type) return;
     if (type === 'harvest' && q.crop !== cropId) return;
@@ -550,16 +692,115 @@ function questEvent(type, n, cropId) {
   });
 }
 
+/* ==================== SISTEM: PESANAN PASAR ===================== */
+// Pedagang meminta jenis + jumlah + kualitas bintang dengan bonus koin
+// besar. Ganti tiap hari; dipenuhi dengan E di dekat kotak jual.
+function makeOrder() {
+  const unlocked = CROPS.filter(c => S.level >= c.level);
+  const def = unlocked[randi(0, unlocked.length - 1)];
+  const stars = S.level >= 4 ? randi(1, 3) : randi(1, 2);
+  const qty = randi(CONFIG.ORDER.qtyMin, CONFIG.ORDER.qtyMax);
+  S.order = { crop: def.id, qty, stars, done: false };
+}
+function orderPay() { // total bayaran: nilai jual + bonus besar
+  const o = S.order; if (!o) return 0;
+  const base = o.qty * sellPriceOf(CROP_BY_ID[o.crop], o.stars);
+  return base + Math.round(base * CONFIG.ORDER.bonusMult);
+}
+function canFulfillOrder() {
+  const o = S.order;
+  return o && !o.done && S.harvest[o.crop][o.stars - 1] >= o.qty;
+}
+function fulfillOrder() {
+  const o = S.order, def = CROP_BY_ID[o.crop];
+  const pay = orderPay();
+  S.harvest[o.crop][o.stars - 1] -= o.qty;
+  o.done = true;
+  S.coins += pay;
+  addXp(o.qty * 3);
+  questEvent('sell', o.qty);
+  questEvent('earn', pay);
+  floatText(S.player.x, S.player.y - 48, '+' + pay + ' koin', '#8a6d1f');
+  burst(S.player.x, S.player.y - 20, PAL.emas, 14, 95);
+  notify('Pesanan ' + def.nama + ' terpenuhi! +' + pay + ' koin');
+  AudioSys.sell();
+  award('pesanan1');
+  saveGame();
+}
+function sellOrOrder() {
+  // Di kotak jual: penuhi pesanan dulu bila bisa, selain itu jual semua.
+  if (canFulfillOrder()) fulfillOrder(); else sellAll();
+}
+
+/* ======================= SISTEM: HEWAN =========================== */
+// Kucing kebun: berkeliaran santai, mengejar hama sampai kabur.
+// Tidak mengganggu gameplay (tidak memakan tanaman / menghalangi aksi).
+function updateAnimal(dt) {
+  const a = S.animal;
+  a.t -= dt;
+  const prey = S.pests.find(p => !p.flee);
+  let tx = a.tx, ty = a.ty, speed = 70;
+  if (prey) { tx = prey.x; ty = prey.y; speed = 185; }
+  const d = dist(a.x, a.y, tx, ty);
+  a.moving = d > 10;
+  if (a.moving) {
+    a.x += (tx - a.x) / d * speed * dt;
+    a.y += (ty - a.y) / d * speed * dt;
+    a.dir = tx >= a.x ? 1 : -1;
+  }
+  if (prey && d < 26) { // kucing menakut-nakuti hama
+    prey.flee = true;
+    floatText(prey.x, prey.y - 16, 'Meong!', '#b06a2e');
+    AudioSys.shoo();
+  }
+  if (!prey && a.t <= 0) { // target jalan-jalan baru di area rumput
+    a.t = rand(2.5, 6);
+    a.tx = rand(90, CONFIG.W - 90); a.ty = rand(150, 600);
+  }
+  a.x = clamp(a.x, 24, CONFIG.W - 24);
+  a.y = clamp(a.y, 110, CONFIG.H - 110);
+}
+
+/* ============ SISTEM: PENCAPAIAN & TUTORIAL ==================== */
+function award(id) {
+  if (!S.achievements || S.achievements[id]) return;
+  const def = ACHIEVEMENTS.find(x => x.id === id);
+  if (!def) return;
+  S.achievements[id] = true;
+  notify('Pencapaian: ' + def.nama + '!', 4);
+  burst(S.player.x, S.player.y - 24, PAL.emas, 16, 110);
+  AudioSys.levelup();
+}
+const TUTORIAL_STEPS = [
+  'Langkah 1/3 — Tanam bibit: klik bedeng kosong atau tekan E di dekatnya.',
+  'Langkah 2/3 — Siram tanaman dengan E agar tanahnya basah.',
+  'Langkah 3/3 — Panen saat tanda ! muncul, lalu jual di kotak JUAL (E).',
+];
+function tutorialEvent(type) {
+  if (S.tutorialDone) return;
+  const need = ['plant', 'water', 'harvest'][S.tutorialStep];
+  if (type !== need) return;
+  S.tutorialStep++;
+  if (S.tutorialStep >= 3) {
+    S.tutorialDone = true;
+    notify('Tutorial selesai — selamat berkebun!', 3.5);
+  }
+}
+
 /* ========================= SAVE / LOAD =========================== */
 function saveGame() {
   try {
     const data = {
+      v: CONFIG.SAVE_VERSION,
       coins: S.coins, xp: S.xp, level: S.level, totalHarvests: S.totalHarvests,
       day: S.day, seasonIdx: S.seasonIdx, dayTime: S.dayTime,
       weather: S.weather, landStage: S.landStage, grid: S.grid,
       seeds: S.seeds, harvest: S.harvest, fertilizer: S.fertilizer,
+      canTier: S.canTier,
       selected: S.selected, upgrades: S.upgrades,
       quests: S.quests, shopPrices: S.shopPrices, shopTrend: S.shopTrend,
+      order: S.order, achievements: S.achievements, tutorialDone: S.tutorialDone,
+      ax: S.animal.x, ay: S.animal.y,
       victoryShown: S.victoryShown, muted: S.muted,
       px: S.player.x, py: S.player.y,
     };
@@ -571,31 +812,73 @@ function loadGame() {
     const raw = localStorage.getItem(CONFIG.SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
+    if (!d || typeof d !== 'object') return false;
     S = newGame();
+    // Migrasi save lama (v1 tanpa field v, v2 tanpa field baru): panen angka
+    // -> [b1,b2,b3], petak lama diberi field perawatan, canTier default 1,
+    // field baru (order/achievements/tutorial) diberi default. Semua angka
+    // divalidasi; data rusak/tidak lengkap tidak akan crash.
+    const num = (v, def) => (typeof v === 'number' && isFinite(v) ? v : def);
+    const harvest = {};
+    CROPS.forEach(c => {
+      const h = d.harvest && d.harvest[c.id];
+      harvest[c.id] = Array.isArray(h) ? [num(h[0], 0), num(h[1], 0), num(h[2], 0)] : [num(h, 0), 0, 0];
+    });
+    const seeds = {};
+    CROPS.forEach(c => { seeds[c.id] = num(d.seeds && d.seeds[c.id], 0); });
     Object.assign(S, {
-      coins: d.coins, xp: d.xp, level: d.level, totalHarvests: d.totalHarvests,
-      day: d.day, seasonIdx: d.seasonIdx, dayTime: d.dayTime,
-      weather: d.weather || 'cerah', landStage: d.landStage || 0,
-      seeds: d.seeds, harvest: d.harvest, fertilizer: d.fertilizer || 0,
-      selected: d.selected || 0, upgrades: d.upgrades,
-      quests: d.quests || [], shopPrices: d.shopPrices || {}, shopTrend: d.shopTrend || {},
+      coins: num(d.coins, 50), xp: num(d.xp, 0), level: clamp(num(d.level, 1), 1, 99),
+      totalHarvests: num(d.totalHarvests, 0),
+      day: clamp(num(d.day, 1), 1, CONFIG.DAYS_PER_SEASON),
+      seasonIdx: clamp(num(d.seasonIdx, 0), 0, SEASONS.length - 1),
+      dayTime: clamp(num(d.dayTime, 0.12), 0, 1),
+      weather: ['cerah','hujan','kemarau','badai'].includes(d.weather) ? d.weather : 'cerah',
+      landStage: clamp(num(d.landStage, 0), 0, CONFIG.LAND_STAGES.length - 1),
+      seeds, harvest, fertilizer: num(d.fertilizer, 0),
+      canTier: clamp(num(d.canTier, 1), 1, 3),
+      selected: clamp(num(d.selected, 0), 0, CROPS.length - 1),
+      upgrades: Object.assign({ penyiram:false, gudang:false, rumahkaca:false }, d.upgrades || {}),
+      quests: Array.isArray(d.quests) ? d.quests : [],
+      shopPrices: (d.shopPrices && typeof d.shopPrices === 'object') ? d.shopPrices : {},
+      shopTrend: (d.shopTrend && typeof d.shopTrend === 'object') ? d.shopTrend : {},
+      order: (d.order && CROP_BY_ID[d.order.crop]) ? d.order : null,
+      achievements: (d.achievements && typeof d.achievements === 'object') ? d.achievements : {},
+      tutorialDone: !!d.tutorialDone,
       victoryShown: !!d.victoryShown, muted: !!d.muted,
     });
-    S.grid = makeGrid(CONFIG.LAND_STAGES[S.landStage], d.grid);
-    S.player.x = d.px || 640; S.player.y = d.py || 580;
+    S.grid = makeGrid(CONFIG.LAND_STAGES[S.landStage], Array.isArray(d.grid) ? d.grid : null);
+    forEachPlot(p => {
+      if (typeof p.careTotal !== 'number') resetPlotCare(p);
+      if (!p.crop || !CROP_BY_ID[p.crop]) { p.crop = null; resetPlotCare(p); }
+      p.growth = clamp(num(p.growth, 0), 0, 1);
+      p.moisture = clamp(num(p.moisture, 0.5), 0, 1);
+    });
+    S.player.x = num(d.px, 640); S.player.y = num(d.py, 580);
+    S.animal.x = num(d.ax, 340); S.animal.y = num(d.ay, 520);
+    S.animal.tx = S.animal.x; S.animal.ty = S.animal.y;
     if (!S.quests.length) makeQuests();
     if (!Object.keys(S.shopPrices).length) rollShopPrices();
+    if (!S.order) makeOrder();
     return true;
   } catch (e) { return false; }
 }
 function resetGame() {
   try { localStorage.removeItem(CONFIG.SAVE_KEY); } catch (e) {}
   S = newGame();
-  rollShopPrices(); makeQuests();
+  rollShopPrices(); makeQuests(); makeOrder();
   notify('Permainan dimulai ulang.');
 }
 
 /* ===================== AKSI PEMAIN (KONTEKSTUAL) ===================== */
+function waterArea(r, c) {
+  // Petak yang tersiram per tingkat penyiram: Kayu 1, Tembaga plus 5, Emas 3x3.
+  const n = gridSize(), out = [];
+  const add = (rr, cc) => { if (rr >= 0 && cc >= 0 && rr < n && cc < n) out.push({ r: rr, c: cc }); };
+  if (S.canTier >= 3) { for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) add(r + dr, c + dc); }
+  else if (S.canTier === 2) { add(r, c); add(r - 1, c); add(r + 1, c); add(r, c - 1); add(r, c + 1); }
+  else add(r, c);
+  return out;
+}
 function nearestPlot() {
   // Prioritas: bedeng yang sedang dipijak pemain; selain itu yang terdekat.
   const standing = plotAt(S.player.x, S.player.y);
@@ -624,7 +907,7 @@ function doActionOnPlot(r, c) {
     if (S.level < def.level) { AudioSys.error(); notify(def.nama + ' terbuka di Level ' + def.level); return; }
     if (S.seeds[def.id] <= 0) { AudioSys.error(); notify('Bibit ' + def.nama + ' habis! Beli di toko (B).'); return; }
     S.seeds[def.id]--;
-    p.crop = def.id; p.growth = 0;
+    p.crop = def.id; p.growth = 0; resetPlotCare(p);
     if (S.fertilizer > 0) { S.fertilizer--; p.fertilized = true; floatText(ctr.x, ctr.y - 26, 'Pupuk dipakai!', '#6a8f3c'); }
     burst(ctr.x, ctr.y, '#a9805a', 6, 50);
     AudioSys.plant(); questEvent('plant', 1);
@@ -632,21 +915,30 @@ function doActionOnPlot(r, c) {
     // Panen.
     const def = CROP_BY_ID[p.crop];
     if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Jual dulu hasil panen.'); return; }
-    S.harvest[p.crop]++;
+    const stars = harvestQuality(p);
+    S.harvest[p.crop][stars - 1]++;
     S.totalHarvests++;
+    award('panen1');
+    if (stars === 3) award('bintang3');
+    if (S.totalHarvests >= 25) award('panen25');
     addXp(8 + Math.round(def.jual / 10));
     questEvent('harvest', 1, p.crop);
-    floatText(ctr.x, ctr.y - 30, '+' + def.nama, '#4e7a2e');
+    floatText(ctr.x, ctr.y - 30, '+' + def.nama + ' ' + '★'.repeat(stars), stars === 3 ? '#b8860b' : '#4e7a2e');
     burst(ctr.x, ctr.y - 8, def.warna, 10, 85);
     burst(ctr.x, ctr.y - 8, '#7ab648', 6, 60);
-    p.crop = null; p.growth = 0; p.fertilized = false;
+    if (stars === 3) burst(ctr.x, ctr.y - 14, PAL.emas, 10, 90);
+    p.crop = null; p.growth = 0; p.fertilized = false; resetPlotCare(p);
     AudioSys.harvest();
   } else {
-    // Siram.
+    // Siram: area mengikuti tingkat penyiram (1 / plus 5 / 3x3).
     if (p.moisture >= 0.95) { notify('Tanah sudah basah.'); return; }
-    p.moisture = 1;
+    let watered = 0;
+    waterArea(r, c).forEach(pt => {
+      const pp = S.grid[pt.r][pt.c];
+      if (pp.moisture < 0.95) { pp.moisture = 1; watered++; }
+    });
     S.player.waterT = 0.65; S.player.waterTarget = { x: ctr.x, y: ctr.y };
-    AudioSys.water(); questEvent('water', 1);
+    AudioSys.water(); questEvent('water', Math.max(1, watered));
   }
   saveGame();
 }
@@ -656,7 +948,7 @@ function doInteract() {
   if (pest) { shooPest(pest); return; }
   const np = nearestPlot();
   if (np) { doActionOnPlot(np.r, np.c); return; }
-  if (nearSellBox()) { sellAll(); return; }
+  if (nearSellBox()) { sellOrOrder(); return; }
 }
 function updatePlayer(dt) {
   const pl = S.player;
@@ -672,7 +964,7 @@ function updatePlayer(dt) {
     const arriveR = t.kind === 'pest' ? 60 : 30;
     if (d <= arriveR) {
       if (t.kind === 'plot') doActionOnPlot(t.r, t.c);
-      else if (t.kind === 'sell') sellAll();
+      else if (t.kind === 'sell') sellOrOrder();
       else if (t.kind === 'pest' && t.pest && !t.pest.flee) shooPest(t.pest);
       pl.target = null;
     } else {
@@ -703,38 +995,101 @@ function updatePlayer(dt) {
   }
 }
 
-/* ========================= MODE DEMO (F9) ========================== */
-function demoMode() {
-  S.coins = 150;
-  S.level = 8; S.xp = 40;                       // level 8: semua 8 bibit terbuka
-  S.seasonIdx = 0; S.day = 3; S.dayTime = 0.34; // Musim Semi hari ke-3, siang hari
-  S.weather = 'cerah'; S.weatherT = 0;
-  // Bibit 3-5 per jenis; hasil panen bervariasi per jenis.
-  const seedFill = [4, 3, 5, 4, 3, 5, 4, 3];
-  const harvestFill = [4, 7, 12, 3, 9, 5, 6, 8];
-  CROPS.forEach((c, i) => { S.seeds[c.id] = seedFill[i]; S.harvest[c.id] = harvestFill[i]; });
-  S.fertilizer = 3;
-  S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
-  S.pests.length = 0;
+/* ===================== MODE DEMO (F7 / F8 / F9) ===================== */
+// Jalan pintas untuk screenshot: banner hilang otomatis setelah 2 detik,
+// petani selalu berdiri di luar petak agar tidak menutupi tanaman.
+// Setiap demo MERESET state dulu (lahan, upgrade, hama, level, cuaca,
+// inventaris) agar demo sebelumnya tidak terbawa (mis. F8 -> F9).
+function demoResetBase() {
+  const muted = S ? S.muted : false;
+  S = newGame();
+  S.muted = muted;
+  S.helpOpen = false;
+  S.tutorialDone = true;
+  rollShopPrices();
   makeQuests();
-  // Isi kebun: 8 jenis tanaman x 3 tahap (kecambah, muda, siap panen).
+  makeOrder();
+}
+function demoFillGarden(full) {
   const stageGrowth = [0.18, 0.55, 1];
   const moist = [1, 0.6, 0.15, 0.9, 0.45, 1, 0.7, 0.2, 0.85, 0.5, 1, 0.35];
   let i = 0;
   forEachPlot((p, r, c) => {
-    if ((r * 7 + c) % 13 === 4) { p.crop = null; p.growth = 0; p.moisture = 0.5; return; } // beberapa bedeng kosong
+    if (!full && (r * 7 + c) % 13 === 4) { p.crop = null; p.growth = 0; p.moisture = 0.5; resetPlotCare(p); return; }
     p.crop = CROPS[i % CROPS.length].id;
     p.growth = stageGrowth[Math.floor(i / CROPS.length) % 3];
     p.moisture = moist[i % moist.length];
     p.fertilized = i % 7 === 0;
+    p.careTotal = 100; p.careGood = p.growth >= 1 ? 100 : 60; // siap panen = kualitas bagus
     i++;
   });
-  // Petani di sisi kiri kebun (di luar pagar, dekat kotak JUAL) menghadap kebun sambil menyiram.
+}
+function demoFarmerOutside() {
   const o = gridOrigin();
   const target = plotCenter(2, 0);
   S.player.x = o.x - 52; S.player.y = target.y; S.player.dir = 1; S.player.target = null;
   S.player.waterT = 3; S.player.waterTarget = target;
-  notify('Mode demo aktif — kebun terisi untuk screenshot.', 3); // banner hilang otomatis setelah 3 detik
+}
+function demoMode() { // F9: siang, kebun penuh tanaman beragam 3 tahap
+  demoResetBase();
+  S.coins = 150;
+  S.level = 8; S.xp = 40;                       // level 8: semua 8 bibit terbuka
+  S.seasonIdx = 0; S.day = 3; S.dayTime = 0.34; // Musim Semi hari ke-3, siang hari
+  S.weather = 'cerah'; S.weatherT = 0;
+  const seedFill = [4, 3, 5, 4, 3, 5, 4, 3];
+  const harvestFill = [[2,1,1],[3,2,2],[6,4,2],[1,1,1],[4,3,2],[2,2,1],[3,2,1],[4,2,2]]; // per kualitas
+  CROPS.forEach((c, i) => { S.seeds[c.id] = seedFill[i]; S.harvest[c.id] = harvestFill[i].slice(); });
+  S.fertilizer = 3;
+  S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
+  S.pests.length = 0;
+  makeQuests();
+  demoFillGarden(false);
+  demoFarmerOutside();
+  notify('Mode demo F9 — kebun siang terisi.', 2);
+  saveGame();
+}
+function demoEndgame() { // F8: akhir permainan — lahan 10x10 penuh, rumah kaca, emas
+  demoResetBase();
+  S.coins = 850;
+  S.level = 10; S.xp = 120;
+  S.seasonIdx = 0; S.day = 5; S.dayTime = 0.34;
+  S.weather = 'cerah'; S.weatherT = 0;
+  S.upgrades.rumahkaca = true; S.upgrades.penyiram = true; S.upgrades.gudang = true;
+  S.canTier = 3;
+  if (S.landStage < 2) expandLand(2);
+  CROPS.forEach((c, i) => { S.seeds[c.id] = 6; S.harvest[c.id] = [1, 3, 6 + (i % 4)]; }); // panen bintang 3 dominan
+  S.fertilizer = 8;
+  S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
+  S.pests.length = 0;
+  makeQuests();
+  demoFillGarden(true);
+  demoFarmerOutside();
+  notify('Mode demo F8 — akhir permainan.', 2);
+  saveGame();
+}
+function demoNight() { // F7: malam hujan, hama menyerang, quest hampir selesai
+  demoResetBase();
+  S.coins = 220;
+  S.level = 6; S.xp = 60;
+  S.seasonIdx = 2; S.day = 4; S.dayTime = 0.9;  // Musim Hujan, malam
+  S.weather = 'hujan'; S.weatherT = 5;
+  S.canTier = Math.max(S.canTier, 2);
+  const seedFill = [5, 4, 3, 4, 2, 3, 2, 2];
+  CROPS.forEach((c, i) => { S.seeds[c.id] = seedFill[i]; S.harvest[c.id] = [2, 1, 0]; });
+  S.fertilizer = 2;
+  S.selected = 1; S.shopOpen = false; S.helpOpen = false; S.victory = false;
+  makeQuests();
+  S.quests.forEach(q => { q.progress = Math.max(0, q.target - 1); }); // hampir selesai
+  demoFillGarden(false);
+  // Hama sedang menyerang tanaman.
+  S.pests.length = 0;
+  [[1, 2, 'ulat'], [3, 4, 'belalang'], [0, 5, 'ulat']].forEach(cfg => {
+    const n = gridSize(), r = Math.min(cfg[0], n - 1), c = Math.min(cfg[1], n - 1);
+    const ctr = plotCenter(r, c);
+    S.pests.push({ type: cfg[2], x: ctr.x + 4, y: ctr.y - 2, target: { r, c }, eatT: 2.2, flee: false, wig: rand(0, 6) });
+  });
+  demoFarmerOutside();
+  notify('Mode demo F7 — malam hujan & hama!', 2);
   saveGame();
 }
 
@@ -795,9 +1150,11 @@ window.addEventListener('keydown', e => {
   keys[k] = true;
   AudioSys.ensure();
   if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
-  if (S.helpOpen && k !== 'f9') { S.helpOpen = false; return; }
+  if (S.helpOpen && !['f7','f8','f9'].includes(k)) { S.helpOpen = false; return; }
   if (S.victory) { S.victory = false; return; }
   if (k === 'f9') { e.preventDefault(); demoMode(); return; }
+  if (k === 'f8') { e.preventDefault(); demoEndgame(); return; }
+  if (k === 'f7') { e.preventDefault(); demoNight(); return; }
   if (k === 'escape') { S.shopOpen = false; return; }
   if (k === 'b') { S.shopOpen = !S.shopOpen; AudioSys.click(); return; }
   if (k === 'h') { S.helpOpen = true; return; }
@@ -843,17 +1200,27 @@ function drawDecorations(s) {
   rr(190, o.y + o.w / 2 - 14, o.x - 190 - 8, 28, 12); ctx.fill();
   ctx.fillStyle = 'rgba(160,120,70,0.35)';
   for (let x = 210; x < o.x - 30; x += 34) { ctx.beginPath(); ctx.ellipse(x, o.y + o.w / 2 + ((x / 34) % 2 ? 5 : -5), 7, 4, 0, 0, 7); ctx.fill(); }
-  // Gubuk kecil (kiri atas, di bawah pohon, tidak menutupi HUD).
-  const hx = 150, hy = 128;
+  // Lumbung nusantara (kiri atas, tidak menutupi HUD): badan kayu di atas
+  // tiang (panggung), atap curam bertingkat ala joglo, dinding anyaman.
+  const hx = 150, hy = 120;
   ctx.fillStyle = 'rgba(0,0,0,0.15)';
-  ctx.beginPath(); ctx.ellipse(hx + 36, hy + 62, 42, 8, 0, 0, 7); ctx.fill();
-  ctx.fillStyle = '#c9a06b'; rr(hx, hy + 22, 72, 40, 4); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(hx + 36, hy + 74, 44, 8, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#7a5230'; // tiang panggung
+  [[6, 56], [62, 56], [6, 66], [62, 66]].forEach(d => ctx.fillRect(hx + d[0], hy + d[1], 5, 16));
+  ctx.fillStyle = '#c9a06b'; rr(hx, hy + 26, 72, 34, 4); ctx.fill(); // badan lumbung
   ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = '#a05c3a';
-  ctx.beginPath(); ctx.moveTo(hx - 8, hy + 24); ctx.lineTo(hx + 36, hy - 4); ctx.lineTo(hx + 80, hy + 24); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#7a5230'; rr(hx + 28, hy + 38, 16, 24, 3); ctx.fill(); // pintu
-  ctx.fillStyle = '#f6e3a1'; rr(hx + 8, hy + 32, 12, 12, 2); ctx.fill();  // jendela
+  ctx.strokeStyle = 'rgba(138,90,51,0.55)'; ctx.lineWidth = 1.2; // garis anyaman
+  for (let wy = hy + 34; wy < hy + 58; wy += 6) { ctx.beginPath(); ctx.moveTo(hx + 3, wy); ctx.lineTo(hx + 69, wy); ctx.stroke(); }
+  ctx.fillStyle = '#a05c3a'; // atap bawah lebar
+  ctx.beginPath(); ctx.moveTo(hx - 10, hy + 28); ctx.lineTo(hx + 36, hy + 6); ctx.lineTo(hx + 82, hy + 28); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#8a4a2e'; // atap atas curam bertingkat
+  ctx.beginPath(); ctx.moveTo(hx + 12, hy + 12); ctx.lineTo(hx + 36, hy - 10); ctx.lineTo(hx + 60, hy + 12); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#6b3a22'; ctx.fillRect(hx + 33, hy - 14, 6, 6); // mustaka
+  ctx.fillStyle = '#7a5230'; rr(hx + 28, hy + 40, 16, 20, 3); ctx.fill(); // pintu
+  ctx.fillStyle = '#f6e3a1'; rr(hx + 8, hy + 36, 12, 12, 2); ctx.fill();  // jendela
   ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2.4; // tangga ke pintu
+  ctx.beginPath(); ctx.moveTo(hx + 30, hy + 72); ctx.lineTo(hx + 33, hy + 60); ctx.moveTo(hx + 42, hy + 72); ctx.lineTo(hx + 40, hy + 60); ctx.stroke();
   // Tong air dekat kotak JUAL.
   const bx = 212, by = 452;
   ctx.fillStyle = 'rgba(0,0,0,0.15)';
@@ -1136,6 +1503,37 @@ function drawSellBox() {
   if (nearSellBox()) text('Tekan E untuk jual semua', b.x + b.w / 2, b.y + b.h + 22, 12, PAL.teks, 'center', true);
 }
 
+function canColors() { return CAN_TIERS[S.canTier - 1]; }
+function drawCanShape(tier) {
+  // Kaleng penyiram (koordinat lokal, asal di gagang tangan): bentuk & warna
+  // berbeda per tingkat — Kayu cokelat berikat, Tembaga oranye mengkilap,
+  // Emas kuning cerah dengan bintang.
+  const col = CAN_TIERS[tier - 1];
+  ctx.fillStyle = col.body; rr(-3, 4, 23, 17, 4); ctx.fill();
+  ctx.strokeStyle = col.dark; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.fillStyle = col.light; rr(-1, 6, 19, 5, 2.5); ctx.fill(); // highlight atas
+  ctx.fillStyle = 'rgba(255,255,255,0.5)'; rr(0, 13, 5, 6, 2); ctx.fill();
+  if (tier === 1) { // ikatan kayu
+    ctx.strokeStyle = '#6b4a2a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-3, 10); ctx.lineTo(20, 10); ctx.moveTo(-3, 16); ctx.lineTo(20, 16); ctx.stroke();
+  }
+  if (tier === 3) { // bintang emas di badan kaleng
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5, rad = i % 2 ? 2.4 : 5;
+      const px = 8.5 + Math.cos(a) * rad, py = 13 + Math.sin(a) * rad;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.strokeStyle = col.dark; ctx.lineWidth = 4.6; // corong
+  ctx.beginPath(); ctx.moveTo(19, 8); ctx.lineTo(29, 2); ctx.stroke();
+  ctx.fillStyle = col.dark;
+  ctx.beginPath(); ctx.ellipse(30.5, 1.2, 4.6, 3, -0.5, 0, 7); ctx.fill();
+  ctx.strokeStyle = col.dark; ctx.lineWidth = 2.8; // gagang atas
+  ctx.beginPath(); ctx.arc(8.5, 4, 7, Math.PI, 0); ctx.stroke();
+}
 function drawFarmer() {
   const pl = S.player;
   const bob = pl.moving ? Math.abs(Math.sin(pl.walk)) * 2.5 : 0;
@@ -1166,30 +1564,23 @@ function drawFarmer() {
   ctx.rotate(tilt);
   ctx.fillStyle = '#3f8f5f'; rr(-2, -2, 5, 11, 2.5); ctx.fill(); // lengan
   ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(1, 9, 3, 0, 7); ctx.fill(); // tangan
-  // Badan penyiram (diperbesar ~1.5x) dengan outline tipis + highlight.
-  ctx.fillStyle = '#7fa8c9'; rr(-3, 4, 23, 17, 4); ctx.fill();
-  ctx.strokeStyle = '#4a6f8f'; ctx.lineWidth = 1.4; ctx.stroke();
-  ctx.fillStyle = '#a9cbe4'; rr(-1, 6, 19, 5, 2.5); ctx.fill(); // highlight atas
-  ctx.fillStyle = 'rgba(255,255,255,0.5)'; rr(0, 13, 5, 6, 2); ctx.fill(); // kilau samping
-  // Corong (spout) + kepala siram.
-  ctx.strokeStyle = '#6b93b5'; ctx.lineWidth = 4.6;
-  ctx.beginPath(); ctx.moveTo(19, 8); ctx.lineTo(29, 2); ctx.stroke();
-  ctx.fillStyle = '#5d84a6';
-  ctx.beginPath(); ctx.ellipse(30.5, 1.2, 4.6, 3, -0.5, 0, 7); ctx.fill();
-  ctx.strokeStyle = '#4a6f8f'; ctx.lineWidth = 1.2; ctx.stroke();
-  // Gagang atas.
-  ctx.strokeStyle = '#5d84a6'; ctx.lineWidth = 2.8;
-  ctx.beginPath(); ctx.arc(8.5, 4, 7, Math.PI, 0); ctx.stroke();
+  // Penyiram di tangan: warna/bentuk mengikuti tingkat (Kayu/Tembaga/Emas).
+  drawCanShape(S.canTier);
   ctx.restore();
-  // Kepala + topi jerami.
+  // Kepala + topi caping (topi kerucut anyaman bambu khas petani nusantara).
   ctx.fillStyle = '#f2c79b';
   ctx.beginPath(); ctx.arc(0, -15, 8, 0, 7); ctx.fill();
   ctx.fillStyle = '#333';
   ctx.beginPath(); ctx.arc(3, -15, 1.3, 0, 7); ctx.fill();
-  ctx.fillStyle = '#e8c96a';
-  ctx.beginPath(); ctx.ellipse(0, -19, 13, 3.6, 0, 0, 7); ctx.fill(); // pinggiran topi
-  ctx.beginPath(); ctx.arc(0, -20, 7, Math.PI, 0); ctx.fill();        // kubah topi
-  ctx.fillStyle = '#c9a13d'; ctx.fillRect(-7, -21, 14, 2.4);           // pita topi
+  ctx.fillStyle = '#dcb96a';
+  ctx.beginPath(); ctx.moveTo(-15, -17); ctx.lineTo(0, -30); ctx.lineTo(15, -17); ctx.closePath(); ctx.fill(); // kerucut caping
+  ctx.strokeStyle = 'rgba(150,115,45,0.7)'; ctx.lineWidth = 1.2;      // lingkaran anyaman
+  [-24.5, -21, -18].forEach(yy => {
+    const wdt = (yy + 30) / 13 * 15;
+    ctx.beginPath(); ctx.moveTo(-wdt, yy); ctx.lineTo(wdt, yy); ctx.stroke();
+  });
+  ctx.fillStyle = '#c9a13d';
+  ctx.beginPath(); ctx.ellipse(0, -17, 15.5, 2.6, 0, 0, 7); ctx.fill(); // pinggiran caping
   ctx.restore();
 }
 
@@ -1259,6 +1650,79 @@ function drawParticles(dt) {
     ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill();
     ctx.globalAlpha = 1;
     return true;
+  });
+}
+function drawAnimal() {
+  // Kucing oranye kebun: badan, ekor bergoyang, telinga; mengejar hama.
+  const a = S.animal;
+  const bob = a.moving ? Math.abs(Math.sin(S.time * 12)) * 1.6 : 0;
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.beginPath(); ctx.ellipse(a.x, a.y + 8, 11, 3.4, 0, 0, 7); ctx.fill();
+  ctx.save();
+  ctx.translate(a.x, a.y - bob);
+  ctx.scale(a.dir, 1);
+  // Ekor melengkung ke atas, bergoyang.
+  ctx.strokeStyle = '#e8913a'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-9, 0);
+  ctx.quadraticCurveTo(-15, -4, -13 + Math.sin(S.time * 3) * 2, -11); ctx.stroke();
+  // Kaki kecil.
+  ctx.fillStyle = '#d97f2e';
+  const leg = a.moving ? Math.sin(S.time * 12) * 2 : 0;
+  ctx.fillRect(-7 + leg * 0.5, 4, 3, 5); ctx.fillRect(4 - leg * 0.5, 4, 3, 5);
+  // Badan + kepala.
+  ctx.fillStyle = '#f09a44';
+  ctx.beginPath(); ctx.ellipse(0, 0, 10.5, 5.6, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(10, -3.4, 5.2, 0, 7); ctx.fill();
+  // Telinga segitiga.
+  ctx.beginPath(); ctx.moveTo(6.6, -7.6); ctx.lineTo(7.8, -11.6); ctx.lineTo(9.8, -7.8); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(11, -7.8); ctx.lineTo(12.6, -11.4); ctx.lineTo(14.2, -7.4); ctx.closePath(); ctx.fill();
+  // Belang + mata + hidung.
+  ctx.strokeStyle = '#c96f24'; ctx.lineWidth = 1.8;
+  [-4, 0, 4].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, -4.6); ctx.lineTo(dx, -1); ctx.stroke(); });
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.arc(12, -3.8, 0.95, 0, 7); ctx.fill();
+  ctx.fillStyle = '#e87a8a';
+  ctx.beginPath(); ctx.arc(14.6, -2.4, 1.1, 0, 7); ctx.fill();
+  ctx.restore();
+}
+function updateLeaves(dt) {
+  // Daun berguguran hanya di musim Gugur.
+  if (season().nama === 'Gugur' && S.leaves.length < 26 && Math.random() < 0.25) {
+    S.leaves.push({ x: rand(0, CONFIG.W), y: -12, vx: rand(-16, 26), vy: rand(26, 52), rot: rand(0, 6), vr: rand(-2, 2), c: ['#d98e3a','#c96f24','#b5a35e'][randi(0, 2)] });
+  }
+  S.leaves = S.leaves.filter(l => {
+    l.x += (l.vx + Math.sin(S.time * 2 + l.rot) * 12) * dt;
+    l.y += l.vy * dt; l.rot += l.vr * dt;
+    return l.y < CONFIG.H + 14;
+  });
+}
+function drawLeaves() {
+  S.leaves.forEach(l => {
+    ctx.save();
+    ctx.translate(l.x, l.y); ctx.rotate(l.rot);
+    ctx.fillStyle = l.c;
+    ctx.beginPath(); ctx.ellipse(0, 0, 5.2, 2.8, 0, 0, 7); ctx.fill();
+    ctx.restore();
+  });
+}
+const LANTERNS = [[196, 196], [1084, 196], [196, 556], [1084, 556], [640, 112]];
+function drawLanterns() {
+  // Lentera bambu di sekeliling kebun; menyala hangat saat malam.
+  const night = S.dayTime >= 0.8 || S.dayTime < 0.06;
+  LANTERNS.forEach(pt => {
+    const x = pt[0], y = pt[1];
+    ctx.fillStyle = '#7a5230'; ctx.fillRect(x - 1.6, y, 3.2, 20); // tiang
+    if (night) { // cahaya lentera
+      const g = ctx.createRadialGradient(x, y - 4, 2, x, y - 4, 42);
+      g.addColorStop(0, 'rgba(255,196,80,0.5)');
+      g.addColorStop(1, 'rgba(255,196,80,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y - 4, 42, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = night ? '#ffd97a' : '#e8dcc0';
+    rr(x - 5, y - 10, 10, 12, 3); ctx.fill();
+    ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - 5, y - 6); ctx.lineTo(x + 5, y - 6); ctx.moveTo(x - 5, y - 2); ctx.lineTo(x + 5, y - 2); ctx.stroke();
   });
 }
 function drawSkyOverlay() {
@@ -1467,15 +1931,15 @@ function drawHotbar() {
   const CHIP = 56, SEED = 46, SEED_PITCH = 51, FERT = 46, HARV = 36, HARV_PITCH = 40;
   const totalW = CHIP + 12 + (8 * SEED + 7 * (SEED_PITCH - SEED)) + 10 + FERT + 14 + (8 * HARV + 7 * (HARV_PITCH - HARV));
   let x = px + (pw - totalW) / 2;
-  // Chip penyiram (alat selalu di tangan).
+  // Chip penyiram (alat selalu di tangan) — ikon & nama per tingkat.
   ctx.fillStyle = '#eef3e6'; rr(x, y + 10, CHIP, 56, 8); ctx.fill();
   ctx.strokeStyle = '#9db98a'; ctx.lineWidth = 1.6; ctx.stroke();
-  ctx.fillStyle = '#7fa8c9'; rr(x + 16, y + 30, 24, 18, 4); ctx.fill();
-  ctx.strokeStyle = '#6b93b5'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(x + 39, y + 34); ctx.lineTo(x + 48, y + 28); ctx.stroke();
-  ctx.strokeStyle = '#5d84a6'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(x + 28, y + 30, 7, Math.PI, 0); ctx.stroke();
-  text('Siram', x + CHIP / 2, y + 58, 10, PAL.teks, 'center', true);
+  ctx.save();
+  ctx.translate(x + 12, y + 22);
+  ctx.scale(0.95, 0.95);
+  drawCanShape(S.canTier);
+  ctx.restore();
+  text('Siram ' + canColors().nama, x + CHIP / 2, y + 58, 9.5, PAL.teks, 'center', true);
   x += CHIP + 12;
   // Bibit.
   text('BIBIT', x, y + 12, 10, '#8a7a5c', 'left', true);
@@ -1508,9 +1972,130 @@ function drawHotbar() {
     const hx = x + i * HARV_PITCH;
     ctx.fillStyle = '#f2ead2'; rr(hx, y + 20, HARV, HARV, 6); ctx.fill();
     ctx.strokeStyle = '#d8c69a'; ctx.lineWidth = 1.2; ctx.stroke();
-    drawHarvestIcon(def, hx + HARV / 2, y + 36, 26);
-    text(String(S.harvest[def.id]), hx + HARV - 4, y + 52, 11, PAL.teks, 'right', true);
+    drawHarvestIcon(def, hx + HARV / 2, y + 34, 24);
+    text(String(harvestCount(def.id)), hx + HARV - 4, y + 50, 11, PAL.teks, 'right', true);
+    // Bintang kualitas terbaik yang dimiliki, di bawah ikon.
+    const best = harvestBestStar(def.id);
+    if (best > 0) text('★'.repeat(best), hx + 4, y + 51, 9, '#b8860b', 'left', true);
   });
+}
+function drawOrder() {
+  // Panel Pesanan Pasar: potret pedagang + gelembung ucapan, ringkas di HUD
+  // (di bawah panel quest, sisi kanan).
+  if (!S.order) return;
+  const o = S.order, def = CROP_BY_ID[o.crop];
+  const qh = S.quests.length ? 34 + S.quests.length * 30 : 0;
+  const x = 1052, y = 110 + qh + 10, w = 218, h = 92;
+  panel(x, y, w, h);
+  text('Pesanan Pasar', x + 12, y + 16, 13.5, PAL.teks, 'left', true);
+  // Potret pedagang: wajah + blangkon.
+  const px = x + 26, py = y + 48;
+  ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(px, py, 13, 0, 7); ctx.fill();
+  ctx.fillStyle = '#6b4226'; // blangkon
+  ctx.beginPath(); ctx.arc(px, py - 4, 13.5, Math.PI, 0); ctx.fill();
+  ctx.fillRect(px - 13.5, py - 5, 27, 4);
+  ctx.fillStyle = '#8a5a33'; ctx.fillRect(px - 3, py - 19, 6, 5);
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.arc(px - 4.5, py + 1, 1.4, 0, 7); ctx.arc(px + 4.5, py + 1, 1.4, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#a05c3a'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(px, py + 5, 4.5, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+  // Gelembung ucapan.
+  ctx.fillStyle = '#fff';
+  rr(x + 48, y + 30, w - 58, 34, 8); ctx.fill();
+  ctx.strokeStyle = '#d8c69a'; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 50, y + 52); ctx.lineTo(x + 40, y + 58); ctx.lineTo(x + 52, y + 60); ctx.closePath(); ctx.fill();
+  if (o.done) {
+    text('Terima kasih! ✓', x + 56, y + 42, 12, '#4e7a2e', 'left', true);
+    text('Pesanan baru besok.', x + 56, y + 56, 11, '#8a7a5c', 'left');
+  } else {
+    text('Butuh ' + o.qty + ' ' + def.nama + ' ' + '★'.repeat(o.stars) + '!', x + 56, y + 42, 12, PAL.teks, 'left', true);
+    text('Bonus: +' + orderPay() + ' koin', x + 56, y + 56, 11, '#8a6d1f', 'left', true);
+  }
+  // Stok + petunjuk penuhi.
+  const have = S.harvest[o.crop][o.stars - 1];
+  text(o.done ? 'Selesai hari ini' : 'Punya: ' + have + '/' + o.qty + ' • E di kotak JUAL', x + 12, y + h - 12, 11, canFulfillOrder() ? '#4e7a2e' : '#8a7a5c', 'left', canFulfillOrder());
+}
+function drawTutorial() {
+  // Tutorial 3 langkah di awal; bisa dilewati dengan tombol Lewati.
+  if (S.tutorialDone || S.helpOpen || S.shopOpen || S.victory) return;
+  const x = 10, y = 574, w = 430, h = 58;
+  panel(x, y, w, h);
+  text('Tutorial', x + 12, y + 15, 12, '#8a7a5c', 'left', true);
+  text(TUTORIAL_STEPS[S.tutorialStep] || '', x + 12, y + 36, 12.5, PAL.teks, 'left');
+  // Titik kemajuan.
+  for (let i = 0; i < 3; i++) {
+    ctx.fillStyle = i <= S.tutorialStep ? '#7ab648' : '#e6d9b8';
+    ctx.beginPath(); ctx.arc(x + 78 + i * 14, y + 15, 4, 0, 7); ctx.fill();
+  }
+  const bx = x + w - 78, by = y + 12;
+  ctx.fillStyle = '#c9a96a'; rr(bx, by, 66, 26, 6); ctx.fill();
+  text('Lewati', bx + 33, by + 13, 12, '#fff', 'center', true);
+  S.uiButtons.push({ x: bx, y: by, w: 66, h: 26, action: () => { S.tutorialDone = true; saveGame(); } });
+}
+function drawSellList() {
+  // Daftar jual per kualitas, muncul saat dekat kotak JUAL.
+  if (!nearSellBox() || S.shopOpen || S.helpOpen) return;
+  const rows = [];
+  let total = 0;
+  CROPS.forEach(def => {
+    for (let s = 3; s >= 1; s--) {
+      const n = S.harvest[def.id][s - 1];
+      if (n > 0) { const val = n * sellPriceOf(def, s); total += val; rows.push({ def, s, n, val }); }
+    }
+  });
+  if (!rows.length) return;
+  const w = 232, h = 34 + rows.length * 18 + 22;
+  const x = 10, y = Math.max(110, SELL_BOX.y - h - 34);
+  panel(x, y, w, h);
+  text('Daftar Jual', x + 12, y + 16, 13, PAL.teks, 'left', true);
+  rows.forEach((row, i) => {
+    const yy = y + 38 + i * 18;
+    drawHarvestIcon(row.def, x + 20, yy, 16);
+    text(row.def.nama, x + 34, yy, 11, PAL.teks, 'left');
+    text('★'.repeat(row.s), x + 118, yy, 10, '#b8860b', 'left', true);
+    text('x' + row.n, x + 158, yy, 11, PAL.teks, 'left');
+    text(row.val + 'K', x + w - 12, yy, 11, PAL.teks, 'right', true);
+  });
+  text('Total: ' + total + ' koin', x + w - 12, y + h - 12, 12, '#8a6d1f', 'right', true);
+}
+function drawPlotTooltip() {
+  // Kartu info petak saat mouse diarahkan ke bedeng.
+  if (S.shopOpen || S.helpOpen || S.victory) return;
+  const pa = plotAt(S.mouse.x, S.mouse.y);
+  if (!pa) return;
+  const p = S.grid[pa.r][pa.c];
+  const w = 196, h = p.crop ? 118 : 78;
+  let x = S.mouse.x + 18, y = S.mouse.y + 16;
+  x = clamp(x, 8, CONFIG.W - w - 8);
+  y = clamp(y, 108, 628 - h); // tidak menutupi panel HUD atas & hotbar
+  panel(x, y, w, h);
+  if (!p.crop) {
+    text('Bedeng kosong', x + 12, y + 18, 13.5, PAL.teks, 'left', true);
+    text('Kelembapan tanah', x + 12, y + 40, 11, '#8a7a5c', 'left');
+    ctx.fillStyle = '#e6d9b8'; rr(x + 12, y + 48, w - 24, 9, 4); ctx.fill();
+    ctx.fillStyle = PAL.biruAir; rr(x + 12, y + 48, (w - 24) * p.moisture, 9, 4); ctx.fill();
+    text('Klik / E: tanam ' + CROPS[S.selected].nama, x + 12, y + 68, 11, '#4e7a2e', 'left', true);
+    return;
+  }
+  const def = CROP_BY_ID[p.crop];
+  const stage = cropStage(p);
+  const stageName = ['Kecambah', 'Muda', 'Siap panen!'][stage];
+  drawHarvestIcon(def, x + 24, y + 22, 24);
+  text(def.nama, x + 42, y + 16, 14.5, PAL.teks, 'left', true);
+  text(stageName + (p.fertilized ? ' • dipupuk' : ''), x + 42, y + 32, 11, '#8a7a5c', 'left');
+  // Bar pertumbuhan.
+  text('Tumbuh', x + 12, y + 52, 11, PAL.teks, 'left');
+  ctx.fillStyle = '#e6d9b8'; rr(x + 62, y + 47, w - 74, 10, 5); ctx.fill();
+  ctx.fillStyle = '#7ab648'; rr(x + 62, y + 47, (w - 74) * p.growth, 10, 5); ctx.fill();
+  // Bar air.
+  text('Air', x + 12, y + 72, 11, PAL.teks, 'left');
+  ctx.fillStyle = '#e6d9b8'; rr(x + 62, y + 67, w - 74, 10, 5); ctx.fill();
+  ctx.fillStyle = p.moisture < 0.25 ? PAL.merah : PAL.biruAir; rr(x + 62, y + 67, (w - 74) * p.moisture, 10, 5); ctx.fill();
+  // Sisa hari & perkiraan kualitas.
+  const rate = (1 / def.tumbuh) * season().tumbuhMult * (p.fertilized ? 2 : 1);
+  const daysLeft = p.growth >= 1 ? 0 : Math.max(1, Math.ceil((1 - p.growth) / rate));
+  text(p.growth >= 1 ? 'Siap dipanen (E)' : 'Sisa ±' + daysLeft + ' hari', x + 12, y + 92, 11.5, '#4e7a2e', 'left', true);
+  text('Kualitas: ' + '★'.repeat(harvestQuality(p)), x + 12, y + 108, 11.5, '#b8860b', 'left', true);
 }
 function drawCornerButtons() {
   // Tombol mute & reset (kiri bawah) + hint F9 (kanan bawah).
@@ -1524,7 +2109,7 @@ function drawCornerButtons() {
   mk(112, 682, 84, S.resetArm > 0 ? 'Yakin?' : '↺ Reset', () => {
     if (S.resetArm > 0) { resetGame(); } else { S.resetArm = 3; notify('Klik Reset sekali lagi untuk memulai ulang.'); }
   });
-  text('F9: mode demo', CONFIG.W - 12, 695, 12, 'rgba(253,246,227,0.9)', 'right', true);
+  text('F7 / F8 / F9: mode demo', CONFIG.W - 12, 695, 12, 'rgba(253,246,227,0.9)', 'right', true);
   text('H: bantuan • B: toko • E: aksi', CONFIG.W - 12, 676, 11, 'rgba(253,246,227,0.75)', 'right');
 }
 function drawNotesAndFloats(dt) {
@@ -1549,7 +2134,7 @@ function drawNotesAndFloats(dt) {
 }
 function drawShop() {
   ctx.fillStyle = 'rgba(30,40,28,0.55)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
-  const x = 230, y = 84, w = 820, h = 552;
+  const x = 230, y = 66, w = 820, h = 588;
   panel(x, y, w, h);
   text('TOKO BIBIT & PERALATAN', x + w / 2, y + 30, 22, PAL.teks, 'center', true, 'Georgia, serif');
   coinIcon(x + 36, y + 30, 10);
@@ -1582,15 +2167,15 @@ function drawShop() {
   // Kolom upgrade.
   text('Upgrade & Peralatan', x + 442, y + 84, 15, PAL.teks, 'left', true);
   UPGRADES.forEach((u, i) => {
-    const ry = y + 98 + i * 62, locked = S.level < u.level, owned = u.sekali && upgradeOwned(u.id);
+    const ry = y + 98 + i * 53, locked = S.level < u.level, owned = u.sekali && upgradeOwned(u.id);
     ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
-    rr(x + 436, ry, 366, 56, 7); ctx.fill();
-    text(u.nama + (u.id === 'pupuk' ? ' (punya ' + S.fertilizer + ')' : ''), x + 448, ry + 15, 13.5, locked ? '#9a8a6a' : PAL.teks, 'left', true);
-    text(u.ket, x + 448, ry + 34, 10.5, '#8a7a5c', 'left');
-    if (owned) text('Dimiliki ✓', x + 700, ry + 28, 13, '#4e9b47', 'left', true);
-    else if (locked) text('Level ' + u.level, x + 700, ry + 28, 13, '#9a8a6a', 'left', true);
+    rr(x + 436, ry, 366, 47, 7); ctx.fill();
+    text(u.nama + (u.id === 'pupuk' ? ' (punya ' + S.fertilizer + ')' : ''), x + 448, ry + 13, 13, locked ? '#9a8a6a' : PAL.teks, 'left', true);
+    text(u.ket, x + 448, ry + 30, 10, '#8a7a5c', 'left');
+    if (owned) text('Dimiliki ✓', x + 700, ry + 24, 13, '#4e9b47', 'left', true);
+    else if (locked) text('Level ' + u.level, x + 700, ry + 24, 13, '#9a8a6a', 'left', true);
     else {
-      const bx = x + 716, by = ry + 14;
+      const bx = x + 716, by = ry + 10;
       ctx.fillStyle = S.coins >= u.harga ? '#7ab648' : '#c9c2ae';
       rr(bx, by, 76, 28, 6); ctx.fill();
       text(u.harga + 'K', bx + 38, by + 14, 13, '#fff', 'center', true);
@@ -1618,7 +2203,7 @@ function drawHelp() {
     ['B', 'buka toko bibit & upgrade'],
     ['H', 'bantuan ini'],
     ['M', 'suara nyala/mati'],
-    ['F9', 'mode demo (untuk screenshot)'],
+    ['F7 / F8 / F9', 'mode demo malam / akhir / siang (screenshot)'],
     ['Esc', 'tutup panel'],
   ];
   lines.forEach((l, i) => {
@@ -1648,15 +2233,22 @@ function render(dt) {
   forEachPlot((p, r, c) => drawPlot(p, r, c));
   drawGreenhouse();
   drawPests();
+  drawAnimal();
   drawFarmer();
   drawParticles(dt);
+  drawLeaves();
   drawSkyOverlay();
+  drawLanterns();
   // HUD selalu terlihat (4 elemen wajib lomba).
   drawTopLeft();
   drawCalendar();
   drawQuests();
+  drawOrder();
   drawHotbar();
+  drawTutorial();
+  drawSellList();
   drawCornerButtons();
+  drawPlotTooltip();
   drawNotesAndFloats(dt);
   if (S.shopOpen) drawShop();
   if (S.helpOpen) drawHelp();
@@ -1672,6 +2264,8 @@ function update(dt) {
     updateWeather(dt);
     updateCrops(dt);
     updatePests(dt);
+    updateAnimal(dt);
+    updateLeaves(dt);
     updatePlayer(dt);
     AudioSys.music(dt);
   }
@@ -1689,7 +2283,7 @@ function loop(ts) {
 
 /* ============================== INISIALISASI =========================== */
 S = newGame();
-if (!loadGame()) { rollShopPrices(); makeQuests(); }
+if (!loadGame()) { rollShopPrices(); makeQuests(); makeOrder(); }
 requestAnimationFrame(loop);
 </script>
 </body>
