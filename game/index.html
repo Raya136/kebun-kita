@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KEBUN KITA — Game Berkebun</title>
+<title>KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, rumah kaca, level 10 + mode endless</title>
 <link rel="icon" href="data:,">
 <style>
   /* ===== TATA LETAK HALAMAN ===== */
@@ -36,7 +36,8 @@
 <script>
 'use strict';
 /* =====================================================================
-   KEBUN KITA — game berkebun top-down 2D (satu file, offline, Canvas 2D)
+   KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, rumah kaca, level 10 + mode endless
+   Game berkebun top-down 2D (satu file, offline, Canvas 2D).
    Semua grafis digambar lewat kode; semua suara disintesis WebAudio.
    Nol request jaringan, tanpa library / aset eksternal.
 
@@ -52,7 +53,8 @@
      4. AUDIO ................. AudioSys: efek, bunyi kentongan notifikasi,
                                 musik ambient ala gamelan (WebAudio)
      5. SISTEM: WAKTU & MUSIM . siklus hari 120 dtk, 4 musim x 7 hari
-     6. SISTEM: CUACA ......... cerah / hujan / kemarau / badai (+peringatan)
+     6. SISTEM: CUACA ......... cerah / hujan / kemarau / badai (+peringatan),
+                                ramalan cuaca besok di HUD (konsisten)
      7. SISTEM: TANAMAN ....... pertumbuhan, kelembapan, perawatan air
                                 (menentukan kualitas 1-3 bintang), penyiram
                                 otomatis
@@ -75,16 +77,19 @@
                                 panen (bintang) / usir hama / jual & penuhi
                                 pesanan, gerak
     16. MODE DEMO ............. F9 siang penuh, F8 akhir permainan,
-                                F7 malam hujan + hama (untuk screenshot);
-                                state selalu direset dulu sebelum diisi
+                                F7 malam hujan + hama, F6 layar kemenangan
+                                (untuk screenshot); state selalu direset
+                                dulu sebelum diisi
     17. INPUT ................. keyboard + mouse (klik, hover, roda mouse)
     18. RENDER ................ latar & dekorasi nusantara (lumbung),
                                 bedeng & tanaman 3 tahap, petani bertopi
                                 caping + penyiram per tingkat, hama, kucing,
                                 rumah kaca, partikel, daun gugur, lentera &
-                                kunang-kunang malam, overlay langit, HUD
-                                (koin/level, kalender musim, quest, pesanan
-                                pasar, hotbar bibit + panen berbintang),
+                                kunang-kunang malam, overlay langit, jalan
+                                setapak antar blok, orang-orangan sawah, HUD
+                                (koin/level, ramalan cuaca, kalender musim,
+                                quest, pesanan pasar, hotbar bibit + panen
+                                berbintang),
                                 tooltip petak, daftar jual, toko, bantuan,
                                 tutorial, kemenangan
     19. GAME LOOP ............. requestAnimationFrame + delta time
@@ -208,6 +213,7 @@ function newGame() {
     coins: 50, xp: 0, level: 1, totalHarvests: 0,
     day: 1, seasonIdx: 0, dayTime: 0.12,           // dayTime 0..1 dalam sehari
     weather: 'cerah', weatherT: 0, stormWarned: false,
+    nextWeather: null,                              // ramalan cuaca besok (pasti dipakai esok hari)
     landStage: 0, grid: makeGrid(CONFIG.LAND_STAGES[0], null),
     seeds, harvest, fertilizer: 0,
     canTier: 1,                                     // tingkat penyiram: 1 Kayu, 2 Tembaga, 3 Emas
@@ -404,21 +410,35 @@ function updateTime(dt) {
 
 /* ========================= SISTEM: CUACA ========================= */
 // Cuaca: cerah | hujan | kemarau | badai (dengan fase peringatan).
-function rollWeather() {
-  const s = season().nama;
+// Ramalan besok (S.nextWeather) digulung lebih dulu memakai musim esok
+// hari, lalu benar-benar dipakai saat hari berganti — ramalan selalu tepat.
+function pickWeatherFor(seasonName) {
   const r = Math.random();
-  let w = 'cerah';
-  if (s === 'Hujan')       w = r < 0.45 ? 'hujan' : (r < 0.58 ? 'badai' : 'cerah');
-  else if (s === 'Panas')  w = r < 0.42 ? 'kemarau' : (r < 0.88 ? 'cerah' : 'hujan');
-  else                     w = r < 0.55 ? 'cerah' : (r < 0.80 ? 'hujan' : (r < 0.92 ? 'kemarau' : 'badai'));
+  if (seasonName === 'Hujan') return r < 0.45 ? 'hujan' : (r < 0.58 ? 'badai' : 'cerah');
+  if (seasonName === 'Panas') return r < 0.42 ? 'kemarau' : (r < 0.88 ? 'cerah' : 'hujan');
+  return r < 0.55 ? 'cerah' : (r < 0.80 ? 'hujan' : (r < 0.92 ? 'kemarau' : 'badai'));
+}
+function seasonIdxTomorrow() {
+  return S.day >= CONFIG.DAYS_PER_SEASON ? (S.seasonIdx + 1) % SEASONS.length : S.seasonIdx;
+}
+function ensureForecast() {
+  if (!['cerah','hujan','kemarau','badai'].includes(S.nextWeather)) {
+    S.nextWeather = pickWeatherFor(SEASONS[seasonIdxTomorrow()].nama);
+  }
+}
+function rollWeather() {
+  ensureForecast();
+  const w = S.nextWeather;
   S.weather = w; S.weatherT = 0; S.stormWarned = false;
+  S.nextWeather = pickWeatherFor(SEASONS[seasonIdxTomorrow()].nama); // ramalan untuk besoknya lagi
   if (w === 'hujan') notify('Hujan turun — tanah tersiram otomatis.');
   if (w === 'kemarau') notify('Kemarau! Tanah cepat kering.');
   if (w === 'badai') notify('Peringatan: badai akan datang!');
 }
-function weatherName() {
-  return { cerah:'Cerah', hujan:'Hujan', kemarau:'Kemarau', badai:'Badai' }[S.weather];
+function weatherNameOf(w) {
+  return { cerah:'Cerah', hujan:'Hujan', kemarau:'Kemarau', badai:'Badai' }[w] || 'Cerah';
 }
+function weatherName() { return weatherNameOf(S.weather); }
 function stormActive() { return S.weather === 'badai' && S.weatherT > 8; } // 8 dtk peringatan dulu
 function updateWeather(dt) {
   S.weatherT += dt;
@@ -506,6 +526,14 @@ function updateCrops(dt) {
 }
 
 /* ========================= SISTEM: HAMA ========================== */
+function scarecrowPos() {
+  // Orang-orangan sawah di sisi kanan-bawah pagar (di luar petak), cukup
+  // tinggi agar seluruh badannya terlihat di atas hotbar (hotbar mulai
+  // y 636; pusat orang-orangan maks ~590): mengusir hama dalam radius
+  // kecil di sekitarnya.
+  const o = gridOrigin();
+  return { x: o.x + o.w + 40, y: o.y + o.w - 42, r: 115 };
+}
 function updatePests(dt) {
   S.pestTimer -= dt;
   const hasCrop = S.grid.some(row => row.some(p => p.crop));
@@ -521,8 +549,11 @@ function updatePests(dt) {
       notify('Ada hama mendekati kebun!');
     }
   }
+  const sc = scarecrowPos();
   S.pests = S.pests.filter(pest => {
     pest.wig += dt * 8;
+    // Orang-orangan sawah: hama yang masuk radiusnya langsung kabur.
+    if (!pest.flee && dist(pest.x, pest.y, sc.x, sc.y) < sc.r) pest.flee = true;
     if (pest.flee) {
       pest.x += (pest.x < CONFIG.W / 2 ? -1 : 1) * 260 * dt;
       pest.y -= 90 * dt;
@@ -794,7 +825,7 @@ function saveGame() {
       v: CONFIG.SAVE_VERSION,
       coins: S.coins, xp: S.xp, level: S.level, totalHarvests: S.totalHarvests,
       day: S.day, seasonIdx: S.seasonIdx, dayTime: S.dayTime,
-      weather: S.weather, landStage: S.landStage, grid: S.grid,
+      weather: S.weather, nextWeather: S.nextWeather, landStage: S.landStage, grid: S.grid,
       seeds: S.seeds, harvest: S.harvest, fertilizer: S.fertilizer,
       canTier: S.canTier,
       selected: S.selected, upgrades: S.upgrades,
@@ -833,6 +864,7 @@ function loadGame() {
       seasonIdx: clamp(num(d.seasonIdx, 0), 0, SEASONS.length - 1),
       dayTime: clamp(num(d.dayTime, 0.12), 0, 1),
       weather: ['cerah','hujan','kemarau','badai'].includes(d.weather) ? d.weather : 'cerah',
+      nextWeather: ['cerah','hujan','kemarau','badai'].includes(d.nextWeather) ? d.nextWeather : null,
       landStage: clamp(num(d.landStage, 0), 0, CONFIG.LAND_STAGES.length - 1),
       seeds, harvest, fertilizer: num(d.fertilizer, 0),
       canTier: clamp(num(d.canTier, 1), 1, 3),
@@ -859,6 +891,7 @@ function loadGame() {
     if (!S.quests.length) makeQuests();
     if (!Object.keys(S.shopPrices).length) rollShopPrices();
     if (!S.order) makeOrder();
+    ensureForecast();
     return true;
   } catch (e) { return false; }
 }
@@ -981,21 +1014,21 @@ function updatePlayer(dt) {
   }
   pl.x = clamp(pl.x, 24, CONFIG.W - 24);
   pl.y = clamp(pl.y, 96, CONFIG.H - 96);
-  // Animasi menyiram: tetesan air dari penyiram ke bedeng.
+  // Animasi menyiram: semburan air jelas dari corong penyiram ke bedeng.
   if (pl.waterT > 0) {
     pl.waterT -= dt;
-    const t = pl.waterTarget || { x: pl.x + pl.dir * 40, y: pl.y + 10 };
-    for (let i = 0; i < 3; i++) {
+    const t = pl.waterTarget || { x: pl.x + pl.dir * 52, y: pl.y + 10 };
+    for (let i = 0; i < 8; i++) {
       S.particles.push({
-        x: pl.x + pl.dir * 36 + rand(-3, 3), y: pl.y + 2,
-        vx: (t.x - pl.x) * rand(1.2, 1.8), vy: rand(-30, 10),
-        life: rand(0.3, 0.55), t: 0, color: PAL.biruAir, size: rand(1.6, 2.8), grav: 420,
+        x: pl.x + pl.dir * 48 + rand(-3, 3), y: pl.y - 4,
+        vx: (t.x - pl.x) * rand(1.4, 2.1), vy: rand(-58, -4),
+        life: rand(0.35, 0.65), t: 0, color: PAL.biruAir, size: rand(2, 3.8), grav: 420,
       });
     }
   }
 }
 
-/* ===================== MODE DEMO (F7 / F8 / F9) ===================== */
+/* ================== MODE DEMO (F6 / F7 / F8 / F9) ================== */
 // Jalan pintas untuk screenshot: banner hilang otomatis setelah 2 detik,
 // petani selalu berdiri di luar petak agar tidak menutupi tanaman.
 // Setiap demo MERESET state dulu (lahan, upgrade, hama, level, cuaca,
@@ -1011,13 +1044,15 @@ function demoResetBase() {
   makeOrder();
 }
 function demoFillGarden(full) {
-  const stageGrowth = [0.18, 0.55, 1];
+  // Kebun padat (F8: semua petak terisi) dengan campuran tahap yang
+  // tersebar: ~50% siap panen, sisanya muda & kecambah.
   const moist = [1, 0.6, 0.15, 0.9, 0.45, 1, 0.7, 0.2, 0.85, 0.5, 1, 0.35];
   let i = 0;
   forEachPlot((p, r, c) => {
     if (!full && (r * 7 + c) % 13 === 4) { p.crop = null; p.growth = 0; p.moisture = 0.5; resetPlotCare(p); return; }
     p.crop = CROPS[i % CROPS.length].id;
-    p.growth = stageGrowth[Math.floor(i / CROPS.length) % 3];
+    const mix = (r * 3 + c * 7 + i) % 10;
+    p.growth = mix >= 5 ? 1 : (mix >= 2 ? 0.55 : 0.18);
     p.moisture = moist[i % moist.length];
     p.fertilized = i % 7 === 0;
     p.careTotal = 100; p.careGood = p.growth >= 1 ? 100 : 60; // siap panen = kualitas bagus
@@ -1025,10 +1060,47 @@ function demoFillGarden(full) {
   });
 }
 function demoFarmerOutside() {
-  const o = gridOrigin();
-  const target = plotCenter(2, 0);
-  S.player.x = o.x - 52; S.player.y = target.y; S.player.dir = 1; S.player.target = null;
-  S.player.waterT = 3; S.player.waterTarget = target;
+  // Petani di sisi kiri kebun (area bebas di atas jalan setapak tengah,
+  // sekitar x 280-330 & y 330-420 pada lahan 10x10), di luar petak dan
+  // jauh di atas hotbar (hotbar mulai y 636), sedang menyiram petak
+  // terdekat (kolom kiri, baris tengah) dengan semburan air yang jelas.
+  // Posisi relatif terhadap kebun agar tetap pas di semua ukuran lahan.
+  const o = gridOrigin(), n = gridSize();
+  const target = plotCenter(Math.floor(n / 2), 0);
+  S.player.x = Math.max(40, o.x - 56); S.player.y = target.y; S.player.dir = 1; S.player.target = null;
+  S.player.waterT = 30; S.player.waterTarget = target;
+}
+function demoQuestPartial(fracs) {
+  // Progres quest sebagian (tidak 0, tidak selesai) agar terlihat "sedang dimainkan".
+  S.quests.forEach((q, i) => {
+    if (q.target < 3) { q.target = 3; q.label = q.label.replace(/\d+/, '3'); } // target 1 tidak bisa "sebagian"
+    const f = fracs[i % fracs.length];
+    q.progress = Math.min(q.target - 1, Math.max(1, Math.floor(q.target * f)));
+    q.done = false;
+  });
+}
+function demoOrderPartial() {
+  // Pesanan Pasar tampil dengan progres sebagian (stok = qty - 1).
+  if (!S.order) return;
+  const o = S.order;
+  S.harvest[o.crop][o.stars - 1] = Math.max(1, o.qty - 1);
+}
+function demoCatInside() {
+  // Kucing di dalam area kebun, jelas terlihat, diam cukup lama di
+  // posisinya (y maks ~570 pada lahan 10x10, jauh di atas hotbar y 636)
+  // agar tidak berkeliaran ke area hotbar selama screenshot demo.
+  const n = gridSize();
+  const ctr = plotCenter(Math.max(0, n - 2), Math.min(n - 1, 2));
+  S.animal.x = ctr.x + 18; S.animal.y = ctr.y + 16;
+  S.animal.tx = S.animal.x; S.animal.ty = S.animal.y; S.animal.t = 25; S.animal.dir = 1;
+}
+function demoHarvestFx() {
+  // Partikel panen + popup "+koin" berulang di satu petak siap panen di
+  // area kanan-atas kebun — jauh dari kucing (kucing di kiri-bawah) agar
+  // popup tidak menumpuk di atas kucing.
+  const n = gridSize();
+  const ctr = plotCenter(Math.min(2, n - 1), Math.min(n - 2, 6));
+  S._demoFx = { x: ctr.x, y: ctr.y - 6, t: 0.2 };
 }
 function demoMode() { // F9: siang, kebun penuh tanaman beragam 3 tahap
   demoResetBase();
@@ -1043,8 +1115,13 @@ function demoMode() { // F9: siang, kebun penuh tanaman beragam 3 tahap
   S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
   S.pests.length = 0;
   makeQuests();
+  demoQuestPartial([0.6, 0.5, 0.7]);
   demoFillGarden(false);
   demoFarmerOutside();
+  demoCatInside();
+  demoOrderPartial();
+  demoHarvestFx();
+  ensureForecast();
   notify('Mode demo F9 — kebun siang terisi.', 2);
   saveGame();
 }
@@ -1062,9 +1139,37 @@ function demoEndgame() { // F8: akhir permainan — lahan 10x10 penuh, rumah kac
   S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
   S.pests.length = 0;
   makeQuests();
+  demoQuestPartial([0.6, 0.7, 0.5]);
   demoFillGarden(true);
   demoFarmerOutside();
+  demoCatInside();
+  demoOrderPartial();
+  demoHarvestFx();
+  ensureForecast();
   notify('Mode demo F8 — akhir permainan.', 2);
+  saveGame();
+}
+function demoVictory() { // F6: layar kemenangan / pencapaian (untuk screenshot)
+  demoResetBase();
+  S.coins = 1240;
+  S.level = 10; S.xp = 0;
+  S.totalHarvests = 86;
+  S.seasonIdx = 0; S.day = 6; S.dayTime = 0.34;
+  S.weather = 'cerah'; S.weatherT = 0;
+  S.upgrades.rumahkaca = true; S.upgrades.penyiram = true; S.upgrades.gudang = true;
+  S.canTier = 3;
+  if (S.landStage < 2) expandLand(2);
+  CROPS.forEach((c, i) => { S.seeds[c.id] = 5; S.harvest[c.id] = [1, 2, 4 + (i % 3)]; }); // banyak bintang 3
+  S.fertilizer = 6;
+  S.selected = 0; S.shopOpen = false; S.helpOpen = false;
+  S.pests.length = 0;
+  makeQuests();
+  demoFillGarden(true);
+  demoFarmerOutside();
+  demoCatInside();
+  ensureForecast();
+  S.victory = true; S.victoryShown = true;
+  notify('Mode demo F6 — layar kemenangan.', 2);
   saveGame();
 }
 function demoNight() { // F7: malam hujan, hama menyerang, quest hampir selesai
@@ -1079,16 +1184,23 @@ function demoNight() { // F7: malam hujan, hama menyerang, quest hampir selesai
   S.fertilizer = 2;
   S.selected = 1; S.shopOpen = false; S.helpOpen = false; S.victory = false;
   makeQuests();
-  S.quests.forEach(q => { q.progress = Math.max(0, q.target - 1); }); // hampir selesai
+  S.quests.forEach(q => { if (q.target < 3) { q.target = 3; q.label = q.label.replace(/\d+/, '3'); } q.progress = q.target - 1; }); // hampir selesai
   demoFillGarden(false);
-  // Hama sedang menyerang tanaman.
+  // Hama menempel di tanaman (penanda "!" tampil sejak awal, eatT kecil
+  // agar keadaan ini bertahan pada 2-4 detik pertama) + satu dekat petani.
   S.pests.length = 0;
-  [[1, 2, 'ulat'], [3, 4, 'belalang'], [0, 5, 'ulat']].forEach(cfg => {
-    const n = gridSize(), r = Math.min(cfg[0], n - 1), c = Math.min(cfg[1], n - 1);
+  S.pestTimer = 30; // jangan spawn hama baru (hindari toast tambahan)
+  const n7 = gridSize();
+  [[3, 4, 'belalang'], [1, 2, 'ulat'], [0, 5, 'ulat'], [n7 - 1, 1, 'belalang']].forEach(cfg => {
+    const r = Math.min(cfg[0], n7 - 1), c = Math.min(cfg[1], n7 - 1);
     const ctr = plotCenter(r, c);
-    S.pests.push({ type: cfg[2], x: ctr.x + 4, y: ctr.y - 2, target: { r, c }, eatT: 2.2, flee: false, wig: rand(0, 6) });
+    S.pests.push({ type: cfg[2], x: ctr.x + 4, y: ctr.y - 2, target: { r, c }, eatT: 0.6, flee: false, wig: rand(0, 6) });
   });
   demoFarmerOutside();
+  // Kucing mulai jauh di kiri agar hama sempat terlihat menempel dulu.
+  S.animal.x = 210; S.animal.y = 530; S.animal.tx = 210; S.animal.ty = 530; S.animal.t = 6; S.animal.dir = 1;
+  demoOrderPartial();
+  ensureForecast();
   notify('Mode demo F7 — malam hujan & hama!', 2);
   saveGame();
 }
@@ -1150,11 +1262,12 @@ window.addEventListener('keydown', e => {
   keys[k] = true;
   AudioSys.ensure();
   if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
-  if (S.helpOpen && !['f7','f8','f9'].includes(k)) { S.helpOpen = false; return; }
+  if (S.helpOpen && !['f6','f7','f8','f9'].includes(k)) { S.helpOpen = false; return; }
   if (S.victory) { S.victory = false; return; }
   if (k === 'f9') { e.preventDefault(); demoMode(); return; }
   if (k === 'f8') { e.preventDefault(); demoEndgame(); return; }
   if (k === 'f7') { e.preventDefault(); demoNight(); return; }
+  if (k === 'f6') { e.preventDefault(); demoVictory(); return; }
   if (k === 'escape') { S.shopOpen = false; return; }
   if (k === 'b') { S.shopOpen = !S.shopOpen; AudioSys.click(); return; }
   if (k === 'h') { S.helpOpen = true; return; }
@@ -1317,7 +1430,12 @@ function drawPlot(p, r, c) {
   for (let i = 1; i <= 2; i++) {
     ctx.beginPath(); ctx.moveTo(x + 6, y + i * CONFIG.PLOT / 3); ctx.lineTo(x + CONFIG.PLOT - 6, y + i * CONFIG.PLOT / 3); ctx.stroke();
   }
-  if (p.crop) drawCrop(CROP_BY_ID[p.crop], cropStage(p), ctr.x, ctr.y + 8, S.time + (r * 7 + c * 3) * 0.7, p.growth);
+  if (p.crop) {
+    // Alas gelap tipis di pangkal tanaman agar kontras dari tanah.
+    ctx.fillStyle = 'rgba(60,40,20,0.22)';
+    ctx.beginPath(); ctx.ellipse(ctr.x, ctr.y + 9, 13, 4.5, 0, 0, 7); ctx.fill();
+    drawCrop(CROP_BY_ID[p.crop], cropStage(p), ctr.x, ctr.y + 8, S.time + (r * 7 + c * 3) * 0.7, p.growth);
+  }
   // Indikator siap panen: kilau + tanda seru kecil.
   if (p.crop && p.growth >= 1) {
     const bob = Math.sin(S.time * 3 + r + c) * 2;
@@ -1353,6 +1471,10 @@ function drawCrop(def, stage, x, y, t, growth) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(sway);
+  // Outline tipis via bayangan halus: tanaman kontras dari tanah.
+  ctx.shadowColor = 'rgba(40,60,25,0.45)';
+  ctx.shadowBlur = 2.5;
+  ctx.shadowOffsetY = 1;
   const leaf = '#4e9b47', leafD = '#3c7d38';
   if (stage === 0) {
     // Kecambah: SATU tunas kecil saja, tanah bedeng tetap kelihatan jelas.
@@ -1540,10 +1662,10 @@ function drawFarmer() {
   const x = pl.x, y = pl.y - bob;
   // Bayangan lembut.
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.beginPath(); ctx.ellipse(pl.x, pl.y + 20, 15, 5, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(pl.x, pl.y + 25, 19, 6.5, 0, 0, 7); ctx.fill();
   ctx.save();
   ctx.translate(x, y);
-  ctx.scale(pl.dir, 1);
+  ctx.scale(pl.dir * 1.25, 1.25); // petani ~1.25x lebih besar agar jelas di screenshot
   // Kaki (animasi jalan).
   const legSwing = pl.moving ? Math.sin(pl.walk) * 5 : 0;
   ctx.fillStyle = '#5b6e8c';
@@ -1608,28 +1730,89 @@ function drawPests() {
       ctx.fillStyle = '#333';
       ctx.beginPath(); ctx.arc(p.x + 7, p.y - 2, 1.3, 0, 7); ctx.fill();
     }
-    if (p.eatT > 0.2) { // indikator sedang makan
+    if (p.eatT > 0.2) { // indikator sedang makan: penanda "!" besar & jelas
+      const bob2 = Math.sin(S.time * 5 + p.wig) * 1.5;
       ctx.fillStyle = PAL.merah;
-      ctx.beginPath(); ctx.arc(p.x, p.y - 14, 5, 0, 7); ctx.fill();
-      text('!', p.x, p.y - 14, 8, '#fff', 'center', true);
+      ctx.beginPath(); ctx.arc(p.x, p.y - 17 + bob2, 7, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+      text('!', p.x, p.y - 17 + bob2, 11, '#fff', 'center', true);
     }
   });
 }
 
 function drawGreenhouse() {
+  // Rumah kaca terbaca sebagai BANGUNAN: kaca tint hijau-biru transparan,
+  // rangka tebal, atap berlekuk (melengkung), label jelas di papan atas.
   if (!S.upgrades.rumahkaca) return;
   const o = gridOrigin();
-  ctx.fillStyle = 'rgba(190,230,240,0.16)';
-  rr(o.x - 22, o.y - 30, o.w + 44, o.w + 44, 26); ctx.fill();
-  ctx.strokeStyle = 'rgba(220,245,250,0.75)'; ctx.lineWidth = 2.5; ctx.stroke();
-  ctx.strokeStyle = 'rgba(220,245,250,0.4)'; ctx.lineWidth = 1.5;
-  for (let i = 1; i < 4; i++) {
+  const gx = o.x - 24, gy = o.y - 34, gw = o.w + 48, gh = o.w + 50;
+  // Badan kaca transparan.
+  ctx.fillStyle = 'rgba(130,205,195,0.20)';
+  rr(gx, gy + 18, gw, gh - 18, 14); ctx.fill();
+  // Atap berlekuk: lengkungan kaca di atas badan.
+  ctx.fillStyle = 'rgba(160,225,215,0.30)';
+  ctx.beginPath();
+  ctx.moveTo(gx, gy + 26);
+  ctx.quadraticCurveTo(gx + gw / 2, gy - 34, gx + gw, gy + 26);
+  ctx.lineTo(gx + gw, gy + 34); ctx.lineTo(gx, gy + 34);
+  ctx.closePath(); ctx.fill();
+  // Rangka tebal.
+  ctx.strokeStyle = '#4e7a6a'; ctx.lineWidth = 5;
+  rr(gx, gy + 18, gw, gh - 18, 14); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(gx, gy + 26);
+  ctx.quadraticCurveTo(gx + gw / 2, gy - 34, gx + gw, gy + 26);
+  ctx.stroke();
+  // Rangka panel kaca (vertikal + horizontal).
+  ctx.strokeStyle = 'rgba(78,122,106,0.75)'; ctx.lineWidth = 3;
+  for (let i = 1; i < 5; i++) {
     ctx.beginPath();
-    ctx.moveTo(o.x - 22 + i * (o.w + 44) / 4, o.y - 30);
-    ctx.lineTo(o.x - 22 + i * (o.w + 44) / 4, o.y + o.w + 14);
+    ctx.moveTo(gx + i * gw / 5, gy + 22);
+    ctx.lineTo(gx + i * gw / 5, gy + gh - 4);
     ctx.stroke();
   }
-  text('RUMAH KACA', CONFIG.GARDEN_CX, o.y - 18, 12, 'rgba(60,90,100,0.85)', 'center', true);
+  ctx.beginPath(); ctx.moveTo(gx + 3, gy + gh * 0.55); ctx.lineTo(gx + gw - 3, gy + gh * 0.55); ctx.stroke();
+  // Kilau kaca diagonal.
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(gx + gw * 0.18, gy + gh - 30); ctx.lineTo(gx + gw * 0.34, gy + 60); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(gx + gw * 0.62, gy + gh - 30); ctx.lineTo(gx + gw * 0.78, gy + 60); ctx.stroke();
+  // Papan label.
+  ctx.fillStyle = '#fdf6e3'; rr(CONFIG.GARDEN_CX - 62, gy - 8, 124, 24, 7); ctx.fill();
+  ctx.strokeStyle = '#4e7a6a'; ctx.lineWidth = 2.4; ctx.stroke();
+  text('RUMAH KACA', CONFIG.GARDEN_CX, gy + 4, 13, '#35604f', 'center', true);
+}
+function drawGardenPaths() {
+  // Jalan setapak antar blok petak (digambar di bawah bedeng, tidak
+  // menutupi tanaman): jalur pasir menyilang di tengah kebun.
+  const o = gridOrigin(), n = gridSize();
+  if (n < 8) return;
+  const mid = o.x + o.w / 2, midY = o.y + o.w / 2;
+  ctx.fillStyle = '#d9bc8a';
+  rr(mid - 7, o.y - 10, 14, o.w + 20, 7); ctx.fill();
+  rr(o.x - 10, midY - 7, o.w + 20, 14, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(160,120,70,0.4)';
+  for (let y = o.y + 8; y < o.y + o.w; y += 30) { ctx.beginPath(); ctx.ellipse(mid, y, 4.5, 3, 0, 0, 7); ctx.fill(); }
+  for (let x = o.x + 8; x < o.x + o.w; x += 30) { ctx.beginPath(); ctx.ellipse(x, midY, 4.5, 3, 0, 0, 7); ctx.fill(); }
+}
+function drawScarecrow() {
+  // Orang-orangan sawah di sisi kanan-bawah pagar (di luar petak, di atas hotbar).
+  const sc = scarecrowPos();
+  const x = sc.x, y = sc.y;
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.beginPath(); ctx.ellipse(x, y + 22, 13, 4, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 4; // tiang + palang tangan
+  ctx.beginPath(); ctx.moveTo(x, y + 22); ctx.lineTo(x, y - 14); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x - 15, y - 4); ctx.lineTo(x + 15, y - 4); ctx.stroke();
+  ctx.fillStyle = '#c65b4e'; rr(x - 8, y - 10, 16, 15, 3); ctx.fill(); // baju merah
+  ctx.fillStyle = '#e8d44d'; // jerami di ujung tangan
+  ctx.beginPath(); ctx.arc(x - 16, y - 4, 3.4, 0, 7); ctx.arc(x + 16, y - 4, 3.4, 0, 7); ctx.fill();
+  ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(x, y - 17, 6.5, 0, 7); ctx.fill(); // kepala
+  ctx.fillStyle = '#dcb96a'; // topi caping mini
+  ctx.beginPath(); ctx.moveTo(x - 11, y - 20); ctx.lineTo(x, y - 30); ctx.lineTo(x + 11, y - 20); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.arc(x - 2.4, y - 17, 1, 0, 7); ctx.arc(x + 2.4, y - 17, 1, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#a05c3a'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(x, y - 14.5, 2.6, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
 }
 function drawSprinklers() {
   if (!S.upgrades.penyiram) return;
@@ -1657,10 +1840,10 @@ function drawAnimal() {
   const a = S.animal;
   const bob = a.moving ? Math.abs(Math.sin(S.time * 12)) * 1.6 : 0;
   ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.beginPath(); ctx.ellipse(a.x, a.y + 8, 11, 3.4, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(a.x, a.y + 10, 14, 4.2, 0, 0, 7); ctx.fill();
   ctx.save();
   ctx.translate(a.x, a.y - bob);
-  ctx.scale(a.dir, 1);
+  ctx.scale(a.dir * 1.3, 1.3); // kucing sedikit lebih besar agar jelas terlihat
   // Ekor melengkung ke atas, bergoyang.
   ctx.strokeStyle = '#e8913a'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(-9, 0);
@@ -1757,9 +1940,10 @@ function coinIcon(x, y, r) {
   ctx.strokeStyle = '#c9922e'; ctx.lineWidth = 1.6; ctx.stroke();
   text('K', x, y, r * 1.15, '#8a6d1f', 'center', true);
 }
-function drawWeatherIcon(x, y) {
+function drawWeatherIcon(x, y, w) {
+  const ww = w || S.weather;
   ctx.save(); ctx.translate(x, y);
-  if (S.weather === 'cerah' || S.weather === 'kemarau') {
+  if (ww === 'cerah' || ww === 'kemarau') {
     ctx.fillStyle = '#ffd23e';
     ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill();
     ctx.strokeStyle = '#f2b63d'; ctx.lineWidth = 2;
@@ -1767,14 +1951,14 @@ function drawWeatherIcon(x, y) {
       const a = i / 8 * Math.PI * 2;
       ctx.beginPath(); ctx.moveTo(Math.cos(a) * 9, Math.sin(a) * 9); ctx.lineTo(Math.cos(a) * 12.5, Math.sin(a) * 12.5); ctx.stroke();
     }
-    if (S.weather === 'kemarau') { // gelombang panas
+    if (ww === 'kemarau') { // gelombang panas
       ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 1.8;
       [-4, 0, 4].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, 12); ctx.quadraticCurveTo(dx - 2, 15, dx, 18); ctx.stroke(); });
     }
   } else {
-    ctx.fillStyle = S.weather === 'badai' ? '#7d8aa0' : '#aebfd0';
+    ctx.fillStyle = ww === 'badai' ? '#7d8aa0' : '#aebfd0';
     ctx.beginPath(); ctx.arc(-5, 1, 6.5, 0, 7); ctx.arc(3, -2, 8, 0, 7); ctx.arc(9, 2, 5.5, 0, 7); ctx.fill();
-    if (S.weather === 'hujan') {
+    if (ww === 'hujan') {
       ctx.strokeStyle = PAL.biruAir; ctx.lineWidth = 2;
       [-6, 0, 6].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, 8); ctx.lineTo(dx - 2, 14); ctx.stroke(); });
     } else { // badai: petir
@@ -1795,6 +1979,17 @@ function drawTopLeft() {
   ctx.fillStyle = '#e6d9b8'; rr(bx, 53, bw, 13, 6); ctx.fill();
   ctx.fillStyle = '#7ab648'; rr(bx, 53, bw * clamp(S.xp / xpNeed(S.level), 0, 1), 13, 6); ctx.fill();
   text(S.xp + '/' + xpNeed(S.level), bx + bw / 2, 60, 10.5, PAL.teks, 'center', true);
+}
+function drawForecast() {
+  // Panel ramalan cuaca besok (di bawah panel koin/level): cuaca besok
+  // digulung lebih dulu dan benar-benar dipakai esok hari.
+  ensureForecast();
+  panel(10, 82, 292, 32);
+  text('Besok:', 22, 98, 13, PAL.teks, 'left', true);
+  drawWeatherIcon(96, 97, S.nextWeather);
+  text(weatherNameOf(S.nextWeather), 114, 98, 13, PAL.teks, 'left', true);
+  const hint = { hujan:'tak perlu menyiram', kemarau:'siram lebih awal', badai:'siapkan rumah kaca', cerah:'hari baik berkebun' }[S.nextWeather];
+  text(hint, 292, 98, 11, '#8a7a5c', 'right');
 }
 function drawCalendar() {
   // Kalender musim permanen: musim sekarang, hari 1-7, strip 4 musim.
@@ -1833,13 +2028,13 @@ function drawQuests() {
   });
 }
 function seedIcon(def, x, y, s) {
-  // Ikon bibit: kantong bibit berwarna khas tanaman.
+  // Ikon bibit: bentuk tanaman khas tiap jenis (wortel kerucut oranye,
+  // tomat bulat merah, cabai memanjang, jagung bertongkol, stroberi
+  // bertitik, labu bergerigi, bunga matahari berkelopak, anggur
+  // bergerombol) di atas kantong bibit.
   ctx.fillStyle = '#e8dcc0'; rr(x - s / 2, y - s / 2, s, s, 5); ctx.fill();
-  ctx.fillStyle = def.warna; rr(x - s / 2, y - s / 2, s, s * 0.34, 5); ctx.fill();
-  ctx.fillStyle = def.warna;
-  ctx.beginPath(); ctx.arc(x, y + s * 0.14, s * 0.2, 0, 7); ctx.fill();
-  ctx.fillStyle = '#4e9b47';
-  ctx.beginPath(); ctx.ellipse(x - s * 0.1, y - s * 0.02, s * 0.12, s * 0.07, -0.6, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(138,90,51,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+  drawHarvestIcon(def, x, y + s * 0.04, s * 0.92);
 }
 function drawHarvestIcon(def, x, y, s) {
   // Ikon hasil panen: bentuk khas tiap tanaman, digambar di kotak s x s.
@@ -1972,11 +2167,11 @@ function drawHotbar() {
     const hx = x + i * HARV_PITCH;
     ctx.fillStyle = '#f2ead2'; rr(hx, y + 20, HARV, HARV, 6); ctx.fill();
     ctx.strokeStyle = '#d8c69a'; ctx.lineWidth = 1.2; ctx.stroke();
-    drawHarvestIcon(def, hx + HARV / 2, y + 34, 24);
-    text(String(harvestCount(def.id)), hx + HARV - 4, y + 50, 11, PAL.teks, 'right', true);
-    // Bintang kualitas terbaik yang dimiliki, di bawah ikon.
+    drawHarvestIcon(def, hx + HARV / 2, y + 36, 24);
+    text(String(harvestCount(def.id)), hx + HARV - 3, y + 28, 11, PAL.teks, 'right', true);
+    // Bintang kualitas terbaik yang dimiliki, di bawah ikon (besar, terbaca).
     const best = harvestBestStar(def.id);
-    if (best > 0) text('★'.repeat(best), hx + 4, y + 51, 9, '#b8860b', 'left', true);
+    if (best > 0) text('★'.repeat(best), hx + HARV / 2, y + 52, 12.5, '#b8860b', 'center', true);
   });
 }
 function drawOrder() {
@@ -2109,7 +2304,7 @@ function drawCornerButtons() {
   mk(112, 682, 84, S.resetArm > 0 ? 'Yakin?' : '↺ Reset', () => {
     if (S.resetArm > 0) { resetGame(); } else { S.resetArm = 3; notify('Klik Reset sekali lagi untuk memulai ulang.'); }
   });
-  text('F7 / F8 / F9: mode demo', CONFIG.W - 12, 695, 12, 'rgba(253,246,227,0.9)', 'right', true);
+  text('F6 / F7 / F8 / F9: mode demo', CONFIG.W - 12, 695, 12, 'rgba(253,246,227,0.9)', 'right', true);
   text('H: bantuan • B: toko • E: aksi', CONFIG.W - 12, 676, 11, 'rgba(253,246,227,0.75)', 'right');
 }
 function drawNotesAndFloats(dt) {
@@ -2191,7 +2386,7 @@ function drawShop() {
 }
 function drawHelp() {
   ctx.fillStyle = 'rgba(30,40,28,0.55)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
-  const x = 320, y = 140, w = 640, h = 440;
+  const x = 300, y = 140, w = 680, h = 440;
   panel(x, y, w, h);
   text('KEBUN KITA', x + w / 2, y + 44, 34, PAL.teks, 'center', true, 'Georgia, serif');
   text('Tanam • Siram • Panen • Jual • Kembangkan kebunmu!', x + w / 2, y + 78, 15, '#8a7a5c', 'center');
@@ -2203,26 +2398,41 @@ function drawHelp() {
     ['B', 'buka toko bibit & upgrade'],
     ['H', 'bantuan ini'],
     ['M', 'suara nyala/mati'],
-    ['F7 / F8 / F9', 'mode demo malam / akhir / siang (screenshot)'],
+    ['F6 / F7 / F8 / F9', 'mode demo: menang / malam / akhir / siang'],
     ['Esc', 'tutup panel'],
   ];
   lines.forEach((l, i) => {
-    text(l[0], x + 70, y + 122 + i * 30, 15, PAL.teks, 'left', true);
-    text(l[1], x + 250, y + 122 + i * 30, 15, PAL.teks, 'left');
+    text(l[0], x + 55, y + 122 + i * 30, 15, PAL.teks, 'left', true);
+    text(l[1], x + 225, y + 122 + i * 30, 15, PAL.teks, 'left');
   });
   text('Klik / tekan tombol apa saja untuk mulai bermain', x + w / 2, y + h - 28, 14, '#4e7a2e', 'center', true);
 }
 function drawVictory() {
   ctx.fillStyle = 'rgba(30,40,28,0.6)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
-  const x = 360, y = 210, w = 560, h = 300;
+  const x = 340, y = 196, w = 600, h = 328;
   panel(x, y, w, h);
-  text('🏆 SELAMAT!', x + w / 2, y + 58, 32, PAL.teks, 'center', true, 'Georgia, serif');
-  text('Kebunmu mencapai Level 10 dan Rumah Kaca berdiri megah!', x + w / 2, y + 104, 16, PAL.teks, 'center');
-  text('Total panen: ' + S.totalHarvests + ' • Koin: ' + S.coins, x + w / 2, y + 140, 15, '#8a7a5c', 'center');
-  text('Mode endless terbuka — terus berkebun sepuasnya!', x + w / 2, y + 172, 15, '#4e7a2e', 'center', true);
-  ctx.fillStyle = '#7ab648'; rr(x + w / 2 - 120, y + 210, 240, 44, 9); ctx.fill();
-  text('Lanjut Bermain', x + w / 2, y + 232, 17, '#fff', 'center', true);
-  S.uiButtons.push({ x: x + w / 2 - 120, y: y + 210, w: 240, h: 44, action: () => { S.victory = false; } });
+  text('🏆 Kebun Impian Tercapai!', x + w / 2, y + 54, 31, PAL.teks, 'center', true, 'Georgia, serif');
+  text('Kebunmu mencapai Level 10 dan Rumah Kaca berdiri megah!', x + w / 2, y + 92, 15.5, PAL.teks, 'center');
+  // Ringkasan pencapaian.
+  let star3 = 0;
+  CROPS.forEach(c => { star3 += S.harvest[c.id][2]; });
+  const rows = [
+    ['Level kebun', String(S.level)],
+    ['Total panen', S.totalHarvests + ' kali'],
+    ['Koin terkumpul', String(S.coins)],
+    ['Panen bintang 3', star3 + ' buah ★★★'],
+  ];
+  rows.forEach((row, i) => {
+    const ry = y + 126 + i * 32;
+    ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
+    rr(x + 90, ry - 15, w - 180, 28, 7); ctx.fill();
+    text(row[0], x + 108, ry, 14, PAL.teks, 'left');
+    text(row[1], x + w - 108, ry, 14, '#8a6d1f', 'right', true);
+  });
+  text('Mode endless terbuka — terus berkebun sepuasnya!', x + w / 2, y + 262, 15, '#4e7a2e', 'center', true);
+  ctx.fillStyle = '#7ab648'; rr(x + w / 2 - 120, y + 278, 240, 42, 9); ctx.fill();
+  text('Lanjut Endless', x + w / 2, y + 299, 17, '#fff', 'center', true);
+  S.uiButtons.push({ x: x + w / 2 - 120, y: y + 278, w: 240, h: 42, action: () => { S.victory = false; } });
 }
 
 function render(dt) {
@@ -2230,8 +2440,10 @@ function render(dt) {
   drawBackground();
   drawSellBox();
   drawSprinklers();
+  drawGardenPaths();
   forEachPlot((p, r, c) => drawPlot(p, r, c));
   drawGreenhouse();
+  drawScarecrow();
   drawPests();
   drawAnimal();
   drawFarmer();
@@ -2241,6 +2453,7 @@ function render(dt) {
   drawLanterns();
   // HUD selalu terlihat (4 elemen wajib lomba).
   drawTopLeft();
+  drawForecast();
   drawCalendar();
   drawQuests();
   drawOrder();
@@ -2268,6 +2481,15 @@ function update(dt) {
     updateLeaves(dt);
     updatePlayer(dt);
     AudioSys.music(dt);
+    // Efek demo: partikel panen + popup "+koin" berulang di satu petak.
+    if (S._demoFx) {
+      S._demoFx.t -= dt;
+      if (S._demoFx.t <= 0) {
+        S._demoFx.t = 1.5;
+        burst(S._demoFx.x, S._demoFx.y, PAL.emas, 10, 85);
+        floatText(S._demoFx.x, S._demoFx.y - 20, '+75 koin', '#8a6d1f');
+      }
+    }
   }
   S.saveTimer += dt;
   if (S.saveTimer >= CONFIG.AUTOSAVE_EVERY) { S.saveTimer = 0; saveGame(); }
@@ -2283,7 +2505,7 @@ function loop(ts) {
 
 /* ============================== INISIALISASI =========================== */
 S = newGame();
-if (!loadGame()) { rollShopPrices(); makeQuests(); makeOrder(); }
+if (!loadGame()) { rollShopPrices(); makeQuests(); makeOrder(); ensureForecast(); }
 requestAnimationFrame(loop);
 </script>
 </body>
