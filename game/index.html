@@ -1,0 +1,1696 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KEBUN KITA — Game Berkebun</title>
+<link rel="icon" href="data:,">
+<style>
+  /* ===== TATA LETAK HALAMAN ===== */
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #2e4033;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+  }
+  #wrap {
+    height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, #3a5240 0%, #223528 100%);
+  }
+  canvas {
+    /* Canvas tetap 1280x720; CSS menskalakan menjaga rasio 16:9 */
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: auto;
+    aspect-ratio: 16 / 9;
+    display: block;
+    border-radius: 6px;
+    box-shadow: 0 12px 48px rgba(0,0,0,.45);
+    background: #8fbf6f;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+/* =====================================================================
+   KEBUN KITA — game berkebun top-down 2D (satu file, offline, Canvas 2D)
+   Struktur: CONFIG/DATA -> STATE -> AUDIO -> SISTEM -> SAVE ->
+             INPUT -> RENDER -> GAME LOOP
+   Semua grafis digambar lewat kode; semua suara disintesis WebAudio.
+   ===================================================================== */
+
+/* ============================ CONFIG / DATA ============================ */
+const CONFIG = {
+  W: 1280, H: 720,                 // ukuran canvas tetap
+  DAY_SECONDS: 120,                // 1 hari game = 120 detik nyata
+  DAYS_PER_SEASON: 7,              // musim berganti tiap 7 hari
+  CELL: 52, PLOT: 46,              // ukuran sel grid & bedeng (px)
+  GARDEN_CX: 640, GARDEN_CY: 372,  // pusat area kebun
+  PLAYER_SPEED: 230,               // px/detik
+  INTERACT_R: 88,                  // radius interaksi (px)
+  SAVE_KEY: 'kebunKitaSaveV1',
+  AUTOSAVE_EVERY: 5,               // detik
+  // Laju pengeringan tanah per hari menurut kebutuhan air
+  DRAIN: { rendah: 0.45, sedang: 0.75, tinggi: 1.10 },
+  LAND_STAGES: [6, 8, 10],         // ukuran grid per tahap perluasan
+  CAPACITY: { normal: 99, gudang: 300 },
+};
+
+// Tabel tanaman: tumbuh (hari), harga bibit, harga jual, kebutuhan air,
+// musim unggulan (harga jual +25%), level buka, warna khas.
+const CROPS = [
+  { id:'wortel',   nama:'Wortel',         tumbuh:2, bibit:10, jual:22,  air:'rendah', musim:'Semi',  level:1, warna:'#f08c2e' },
+  { id:'tomat',    nama:'Tomat',          tumbuh:3, bibit:20, jual:48,  air:'sedang', musim:'Panas', level:1, warna:'#e64533' },
+  { id:'cabai',    nama:'Cabai',          tumbuh:3, bibit:25, jual:60,  air:'sedang', musim:'Hujan', level:2, warna:'#d92b2b' },
+  { id:'jagung',   nama:'Jagung',         tumbuh:4, bibit:30, jual:75,  air:'tinggi', musim:'Gugur', level:3, warna:'#f5c542' },
+  { id:'stroberi', nama:'Stroberi',       tumbuh:4, bibit:50, jual:130, air:'tinggi', musim:'Semi',  level:4, warna:'#e84a6f' },
+  { id:'labu',     nama:'Labu',           tumbuh:5, bibit:40, jual:110, air:'sedang', musim:'Gugur', level:5, warna:'#ef7d1a' },
+  { id:'bunga',    nama:'Bunga Matahari', tumbuh:5, bibit:60, jual:160, air:'sedang', musim:'Panas', level:6, warna:'#ffd23e' },
+  { id:'anggur',   nama:'Anggur',         tumbuh:6, bibit:80, jual:220, air:'rendah', musim:'Hujan', level:7, warna:'#8e5bb5' },
+];
+const CROP_BY_ID = {};
+CROPS.forEach(c => CROP_BY_ID[c.id] = c);
+
+// Musim: warna rumput/daun berubah halus, Hujan menumbuhkan 1.3x.
+const SEASONS = [
+  { nama:'Semi',  rumput:'#8fbf6f', rumputGelap:'#7cab5c', daun:'#5d9c4a', tumbuhMult:1.0 },
+  { nama:'Panas', rumput:'#a8c66a', rumputGelap:'#93b058', daun:'#6fa84e', tumbuhMult:1.0 },
+  { nama:'Hujan', rumput:'#6fae63', rumputGelap:'#5c9a52', daun:'#47863e', tumbuhMult:1.3 },
+  { nama:'Gugur', rumput:'#b5a35e', rumputGelap:'#a08d4e', daun:'#c08a3e', tumbuhMult:1.0 },
+];
+
+// Upgrade di toko. `sekali` = dibeli sekali; pupuk adalah barang habis pakai.
+const UPGRADES = [
+  { id:'pupuk',      nama:'Pupuk (1x pakai)',   harga:15,  level:1, sekali:false, ket:'Tanaman tumbuh 2x lebih cepat' },
+  { id:'gudang',     nama:'Gudang',             harga:120, level:2, sekali:true,  ket:'Kapasitas inventaris 99 → 300' },
+  { id:'lahan1',     nama:'Perluas Lahan 8x8',  harga:150, level:2, sekali:true,  ket:'Grid kebun 6x6 → 8x8' },
+  { id:'penyiram',   nama:'Penyiram Otomatis',  harga:200, level:3, sekali:true,  ket:'Menyiram tanah kering sendiri' },
+  { id:'lahan2',     nama:'Perluas Lahan 10x10',harga:300, level:5, sekali:true,  ket:'Grid kebun 8x8 → 10x10' },
+  { id:'rumahkaca',  nama:'Rumah Kaca',         harga:500, level:6, sekali:true,  ket:'Kebal badai, tanah lebih lembap' },
+];
+
+const PAL = {
+  krem:'#fdf6e3', kremGelap:'#f3e5c3', cokelat:'#8a5a33', cokelatTua:'#6b4226',
+  tanahKering:'#c9a06c', tanahBasah:'#7a5230', emas:'#f2b63d', hijau:'#4e9b47',
+  teks:'#3d2b1a', panel:'rgba(253,246,227,0.94)', panelGaris:'#c9a96a',
+  merah:'#d64541', biruAir:'#5aa7d6',
+};
+
+/* ================================ STATE ================================ */
+let S = null; // seluruh state permainan (diisi oleh newGame()/loadGame())
+
+function emptyPlot() { return { crop:null, growth:0, moisture:0.5, fertilized:false }; }
+
+function makeGrid(n, old) {
+  const g = [];
+  for (let r = 0; r < n; r++) {
+    g.push([]);
+    for (let c = 0; c < n; c++) {
+      g[r].push(old && old[r] && old[r][c] ? old[r][c] : emptyPlot());
+    }
+  }
+  return g;
+}
+
+function newGame() {
+  const seeds = {}, harvest = {};
+  CROPS.forEach(c => { seeds[c.id] = 0; harvest[c.id] = 0; });
+  seeds.wortel = 5; seeds.tomat = 3;
+  return {
+    coins: 50, xp: 0, level: 1, totalHarvests: 0,
+    day: 1, seasonIdx: 0, dayTime: 0.12,           // dayTime 0..1 dalam sehari
+    weather: 'cerah', weatherT: 0, stormWarned: false,
+    landStage: 0, grid: makeGrid(CONFIG.LAND_STAGES[0], null),
+    seeds, harvest, fertilizer: 0,
+    selected: 0,                                    // indeks bibit terpilih (hotbar)
+    upgrades: { penyiram:false, gudang:false, rumahkaca:false },
+    player: { x: 640, y: 580, dir: 1, walk: 0, moving:false, target:null, waterT: 0 },
+    pests: [], pestTimer: 25,
+    quests: [], shopPrices: {}, shopTrend: {},
+    particles: [], floats: [], notes: [],
+    shopOpen: false, helpOpen: true, victory: false, victoryShown: false,
+    muted: false, time: 0, saveTimer: 0, resetArm: 0,
+    mouse: { x: 0, y: 0 }, uiButtons: [],
+    rainDrops: [], fireflies: [], sprinklerFxT: 0,
+  };
+}
+
+/* ============================== UTILITAS =============================== */
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
+function lerpColor(c1, c2, t) {
+  const p = h => [parseInt(h.slice(1,3),16), parseInt(h.slice(3,5),16), parseInt(h.slice(5,7),16)];
+  const a = p(c1), b = p(c2);
+  return `rgb(${Math.round(lerp(a[0],b[0],t))},${Math.round(lerp(a[1],b[1],t))},${Math.round(lerp(a[2],b[2],t))})`;
+}
+function gridSize() { return CONFIG.LAND_STAGES[S.landStage]; }
+function gridOrigin() {
+  const n = gridSize(), w = n * CONFIG.CELL;
+  return { x: CONFIG.GARDEN_CX - w / 2, y: CONFIG.GARDEN_CY - w / 2, w };
+}
+function plotCenter(r, c) {
+  const o = gridOrigin();
+  return { x: o.x + c * CONFIG.CELL + CONFIG.CELL / 2, y: o.y + r * CONFIG.CELL + CONFIG.CELL / 2 };
+}
+function plotAt(x, y) {
+  const o = gridOrigin(), n = gridSize();
+  const c = Math.floor((x - o.x) / CONFIG.CELL), r = Math.floor((y - o.y) / CONFIG.CELL);
+  if (r < 0 || c < 0 || r >= n || c >= n) return null;
+  return { r, c };
+}
+function inventoryTotal() {
+  let t = S.fertilizer;
+  CROPS.forEach(c => t += S.seeds[c.id] + S.harvest[c.id]);
+  return t;
+}
+function capacity() { return S.upgrades.gudang ? CONFIG.CAPACITY.gudang : CONFIG.CAPACITY.normal; }
+function notify(text, dur) { S.notes.push({ text, t: dur || 3.2 }); if (S.notes.length > 3) S.notes.shift(); }
+function floatText(x, y, text, color) { S.floats.push({ x, y, text, color: color || PAL.teks, t: 1.4 }); }
+function burst(x, y, color, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, Math.PI * 2), s = rand(speed * 0.3, speed);
+    S.particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 40, life: rand(0.4, 0.9), t: 0, color, size: rand(2, 4.5) });
+  }
+}
+function xpNeed(level) { return 50 + (level - 1) * 30; } // XP untuk naik dari `level`
+function season() { return SEASONS[S.seasonIdx]; }
+
+/* ================================ AUDIO ================================ */
+// Semua suara disintesis WebAudio; konteks dibuat pada interaksi pertama.
+const AudioSys = {
+  ctx: null, rainGain: null, musicT: 2,
+  ensure() {
+    if (!this.ctx) {
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { this.ctx = null; }
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+  },
+  tone(freq, dur, type, vol, slideTo, delay) {
+    if (!this.ctx || S.muted) return;
+    const t0 = this.ctx.currentTime + (delay || 0);
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t0);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+    g.gain.setValueAtTime(vol || 0.15, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    o.connect(g); g.connect(this.ctx.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  },
+  noise(dur, freq, vol, delay) {
+    if (!this.ctx || S.muted) return;
+    const t0 = this.ctx.currentTime + (delay || 0);
+    const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource(); src.buffer = buf;
+    const f = this.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 0.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    src.connect(f); f.connect(g); g.connect(this.ctx.destination);
+    src.start(t0); src.stop(t0 + dur + 0.02);
+  },
+  setRain(on) {
+    if (!this.ctx) return;
+    if (on && !this.rainGain) {
+      const len = this.ctx.sampleRate * 2;
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+      const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 900;
+      this.rainGain = this.ctx.createGain(); this.rainGain.gain.value = S.muted ? 0 : 0.05;
+      src.connect(f); f.connect(this.rainGain); this.rainGain.connect(this.ctx.destination);
+      src.start(); this.rainSrc = src;
+    } else if (!on && this.rainGain) {
+      try { this.rainSrc.stop(); } catch (e) {}
+      this.rainGain = null; this.rainSrc = null;
+    }
+    if (this.rainGain) this.rainGain.gain.value = S.muted ? 0 : 0.05;
+  },
+  plant()  { this.tone(180, 0.12, 'sine', 0.18, 90); },
+  water()  { this.noise(0.55, 1400, 0.12); },
+  harvest(){ this.tone(880, 0.12, 'triangle', 0.16); this.tone(1318, 0.18, 'triangle', 0.14, null, 0.07); },
+  sell()   { this.tone(990, 0.08, 'square', 0.08); this.tone(1320, 0.12, 'square', 0.08, null, 0.07); },
+  shoo()   { this.tone(600, 0.14, 'sine', 0.14, 1200); },
+  levelup(){ [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.16, 'triangle', 0.15, null, i * 0.09)); },
+  click()  { this.tone(700, 0.05, 'sine', 0.07); },
+  error()  { this.tone(160, 0.14, 'sawtooth', 0.07); },
+  music(dt) {
+    // Musik ambient prosedural: petikan pentatonik lembut sesekali.
+    this.musicT -= dt;
+    if (this.musicT <= 0) {
+      this.musicT = rand(2.2, 4.5);
+      const scale = [262, 294, 330, 392, 440, 523];
+      this.tone(scale[randi(0, scale.length - 1)], 1.1, 'sine', 0.035);
+    }
+  },
+};
+
+/* ===================== SISTEM: WAKTU & MUSIM ===================== */
+function timeLabel() {
+  const t = S.dayTime;
+  if (t < 0.22) return 'Pagi';
+  if (t < 0.55) return 'Siang';
+  if (t < 0.78) return 'Sore';
+  return 'Malam';
+}
+function updateTime(dt) {
+  S.dayTime += dt / CONFIG.DAY_SECONDS;
+  if (S.dayTime >= 1) {
+    S.dayTime -= 1;
+    S.day++;
+    if (S.day > CONFIG.DAYS_PER_SEASON) {
+      S.day = 1;
+      S.seasonIdx = (S.seasonIdx + 1) % SEASONS.length;
+      notify('Musim ' + season().nama + ' tiba!');
+    } else {
+      notify('Hari ' + S.day + ' — Musim ' + season().nama);
+    }
+    rollWeather();
+    rollShopPrices();
+    makeQuests();
+    saveGame();
+  }
+}
+
+/* ========================= SISTEM: CUACA ========================= */
+// Cuaca: cerah | hujan | kemarau | badai (dengan fase peringatan).
+function rollWeather() {
+  const s = season().nama;
+  const r = Math.random();
+  let w = 'cerah';
+  if (s === 'Hujan')       w = r < 0.45 ? 'hujan' : (r < 0.58 ? 'badai' : 'cerah');
+  else if (s === 'Panas')  w = r < 0.42 ? 'kemarau' : (r < 0.88 ? 'cerah' : 'hujan');
+  else                     w = r < 0.55 ? 'cerah' : (r < 0.80 ? 'hujan' : (r < 0.92 ? 'kemarau' : 'badai'));
+  S.weather = w; S.weatherT = 0; S.stormWarned = false;
+  if (w === 'hujan') notify('Hujan turun — tanah tersiram otomatis.');
+  if (w === 'kemarau') notify('Kemarau! Tanah cepat kering.');
+  if (w === 'badai') notify('Peringatan: badai akan datang!');
+}
+function weatherName() {
+  return { cerah:'Cerah', hujan:'Hujan', kemarau:'Kemarau', badai:'Badai' }[S.weather];
+}
+function stormActive() { return S.weather === 'badai' && S.weatherT > 8; } // 8 dtk peringatan dulu
+function updateWeather(dt) {
+  S.weatherT += dt;
+  const raining = S.weather === 'hujan' || stormActive();
+  AudioSys.setRain(raining && !S.muted);
+  if (raining) {
+    // Hujan menyiram semua bedeng perlahan.
+    forEachPlot(p => { p.moisture = clamp(p.moisture + dt * 0.09, 0, 1); });
+    // Tetesan hujan visual.
+    if (S.rainDrops.length < 130) {
+      for (let i = 0; i < 6; i++) S.rainDrops.push({ x: rand(0, CONFIG.W), y: rand(-20, 0), v: rand(420, 620) });
+    }
+  }
+  S.rainDrops = S.rainDrops.filter(d => { d.y += d.v * dt; d.x += 40 * dt; return d.y < CONFIG.H; });
+  // Badai merusak tanaman muda (rumah kaca kebal).
+  if (stormActive() && !S.upgrades.rumahkaca) {
+    S._stormTick = (S._stormTick || 0) + dt;
+    if (S._stormTick >= 1) {
+      S._stormTick = 0;
+      forEachPlot((p, r, c) => {
+        if (!p.crop) return;
+        const st = cropStage(p);
+        const chance = st < 2 ? 0.07 : 0.03;
+        if (Math.random() < chance) {
+          const ctr = plotCenter(r, c);
+          if (st < 2) { burst(ctr.x, ctr.y, '#7a9a4e', 8, 70); p.crop = null; p.growth = 0; notify('Badai merusak tanaman muda!'); }
+          else { p.growth = Math.max(0.4, p.growth - 0.2); burst(ctr.x, ctr.y, '#7a9a4e', 5, 60); }
+        }
+      });
+    }
+  }
+  if (S.weather === 'badai' && S.weatherT > 22) { S.weather = 'cerah'; S.weatherT = 0; notify('Badai berlalu.'); }
+}
+function forEachPlot(fn) {
+  const n = gridSize();
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) fn(S.grid[r][c], r, c);
+}
+
+/* ======================== SISTEM: TANAMAN ======================== */
+function cropStage(p) { return p.growth >= 1 ? 2 : (p.growth >= 0.4 ? 1 : 0); }
+function updateCrops(dt) {
+  const dayFrac = dt / CONFIG.DAY_SECONDS;
+  const dryMult = (S.weather === 'kemarau' ? 2.2 : 1) * (S.upgrades.rumahkaca ? 0.7 : 1);
+  forEachPlot(p => {
+    if (p.crop) {
+      const def = CROP_BY_ID[p.crop];
+      p.moisture = clamp(p.moisture - dayFrac * CONFIG.DRAIN[def.air] * dryMult, 0, 1);
+      if (p.growth < 1) {
+        // Kurang air: tumbuh lambat / berhenti, tidak langsung mati.
+        const waterFactor = p.moisture >= 0.25 ? 1 : (p.moisture >= 0.05 ? 0.4 : 0);
+        const rate = (1 / def.tumbuh) * season().tumbuhMult * (p.fertilized ? 2 : 1) * waterFactor;
+        p.growth = clamp(p.growth + dayFrac * rate, 0, 1);
+      }
+    } else {
+      p.moisture = clamp(p.moisture - dayFrac * 0.3 * dryMult, 0, 1);
+    }
+  });
+  // Penyiram otomatis: menyiram bedeng yang kering.
+  if (S.upgrades.penyiram) {
+    S.sprinklerFxT -= dt;
+    let sprayed = false;
+    forEachPlot((p, r, c) => {
+      if (p.moisture < 0.35) {
+        p.moisture = 1; sprayed = true;
+        if (S.sprinklerFxT <= 0) {
+          const ctr = plotCenter(r, c);
+          for (let i = 0; i < 3; i++) S.particles.push({ x: ctr.x + rand(-16, 16), y: ctr.y - 14, vx: rand(-14, 14), vy: rand(30, 60), life: 0.5, t: 0, color: PAL.biruAir, size: 2 });
+        }
+      }
+    });
+    if (sprayed && S.sprinklerFxT <= 0) S.sprinklerFxT = 0.4;
+  }
+}
+
+/* ========================= SISTEM: HAMA ========================== */
+function updatePests(dt) {
+  S.pestTimer -= dt;
+  const hasCrop = S.grid.some(row => row.some(p => p.crop));
+  if (S.pestTimer <= 0) {
+    S.pestTimer = rand(18, 36);
+    if (hasCrop && S.pests.length < 3) {
+      const fromLeft = Math.random() < 0.5;
+      S.pests.push({
+        type: Math.random() < 0.5 ? 'ulat' : 'belalang',
+        x: fromLeft ? -20 : CONFIG.W + 20, y: rand(160, 560),
+        target: null, eatT: 0, flee: false, wig: rand(0, 6),
+      });
+      notify('Ada hama mendekati kebun!');
+    }
+  }
+  S.pests = S.pests.filter(pest => {
+    pest.wig += dt * 8;
+    if (pest.flee) {
+      pest.x += (pest.x < CONFIG.W / 2 ? -1 : 1) * 260 * dt;
+      pest.y -= 90 * dt;
+      return pest.x > -40 && pest.x < CONFIG.W + 40 && pest.y > -40;
+    }
+    // Cari tanaman terdekat sebagai target.
+    if (!pest.target || !S.grid[pest.target.r][pest.target.c].crop) {
+      let best = null, bd = 1e9;
+      forEachPlot((p, r, c) => {
+        if (!p.crop) return;
+        const ctr = plotCenter(r, c), d = dist(pest.x, pest.y, ctr.x, ctr.y);
+        if (d < bd) { bd = d; best = { r, c }; }
+      });
+      pest.target = best; pest.eatT = 0;
+      if (!best) { pest.flee = true; return true; }
+    }
+    const ctr = plotCenter(pest.target.r, pest.target.c);
+    const d = dist(pest.x, pest.y, ctr.x, ctr.y);
+    if (d > 16) {
+      pest.x += (ctr.x - pest.x) / d * 62 * dt;
+      pest.y += (ctr.y - pest.y) / d * 62 * dt;
+    } else {
+      pest.eatT += dt; // butuh beberapa detik untuk memakan tanaman
+      if (pest.eatT >= 4) {
+        const p = S.grid[pest.target.r][pest.target.c];
+        burst(ctr.x, ctr.y, '#7a9a4e', 8, 70);
+        p.crop = null; p.growth = 0; p.fertilized = false;
+        pest.target = null; pest.eatT = 0;
+        notify('Hama memakan satu tanaman!');
+      }
+    }
+    return true;
+  });
+}
+function shooPest(pest) {
+  pest.flee = true;
+  AudioSys.shoo();
+  questEvent('shoo', 1);
+  floatText(pest.x, pest.y - 14, 'Hush!', PAL.teks);
+}
+
+/* ==================== SISTEM: EKONOMI & TOKO ===================== */
+function rollShopPrices() {
+  CROPS.forEach(c => {
+    const mult = rand(0.7, 1.3); // harga harian naik-turun +-30%
+    S.shopPrices[c.id] = Math.max(1, Math.round(c.bibit * mult));
+    S.shopTrend[c.id] = mult > 1.03 ? 1 : (mult < 0.97 ? -1 : 0);
+  });
+}
+function sellPriceOf(def) {
+  // Musim unggulan: harga jual +25%.
+  return Math.round(def.jual * (def.musim === season().nama ? 1.25 : 1));
+}
+function buySeed(def) {
+  const price = S.shopPrices[def.id] || def.bibit;
+  if (S.level < def.level) { AudioSys.error(); notify(def.nama + ' terbuka di Level ' + def.level); return; }
+  if (S.coins < price) { AudioSys.error(); notify('Koin tidak cukup!'); return; }
+  if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Beli Gudang.'); return; }
+  S.coins -= price; S.seeds[def.id]++;
+  AudioSys.click(); saveGame();
+}
+function buyUpgrade(u) {
+  if (S.level < u.level) { AudioSys.error(); notify(u.nama + ' terbuka di Level ' + u.level); return; }
+  if (u.sekali && upgradeOwned(u.id)) { AudioSys.error(); return; }
+  if (S.coins < u.harga) { AudioSys.error(); notify('Koin tidak cukup!'); return; }
+  if (u.id === 'pupuk' && inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh!'); return; }
+  S.coins -= u.harga;
+  if (u.id === 'pupuk') S.fertilizer++;
+  else if (u.id === 'gudang') S.upgrades.gudang = true;
+  else if (u.id === 'penyiram') S.upgrades.penyiram = true;
+  else if (u.id === 'rumahkaca') { S.upgrades.rumahkaca = true; checkVictory(); }
+  else if (u.id === 'lahan1') expandLand(1);
+  else if (u.id === 'lahan2') expandLand(2);
+  notify('Berhasil membeli: ' + u.nama);
+  AudioSys.sell(); saveGame();
+}
+function upgradeOwned(id) {
+  if (id === 'gudang') return S.upgrades.gudang;
+  if (id === 'penyiram') return S.upgrades.penyiram;
+  if (id === 'rumahkaca') return S.upgrades.rumahkaca;
+  if (id === 'lahan1') return S.landStage >= 1;
+  if (id === 'lahan2') return S.landStage >= 2;
+  return false;
+}
+function expandLand(stage) {
+  S.landStage = stage;
+  S.grid = makeGrid(CONFIG.LAND_STAGES[stage], S.grid);
+}
+function sellAll() {
+  let total = 0, count = 0;
+  CROPS.forEach(c => {
+    if (S.harvest[c.id] > 0) {
+      total += S.harvest[c.id] * sellPriceOf(c);
+      count += S.harvest[c.id];
+      S.harvest[c.id] = 0;
+    }
+  });
+  if (count === 0) { AudioSys.error(); notify('Belum ada hasil panen untuk dijual.'); return; }
+  S.coins += total;
+  addXp(count * 2);
+  questEvent('sell', count);
+  questEvent('earn', total);
+  floatText(S.player.x, S.player.y - 44, '+' + total + ' koin', '#8a6d1f');
+  burst(S.player.x, S.player.y - 20, PAL.emas, 10, 80);
+  AudioSys.sell(); saveGame();
+}
+function addXp(n) {
+  S.xp += n;
+  while (S.xp >= xpNeed(S.level)) {
+    S.xp -= xpNeed(S.level);
+    S.level++;
+    notify('Naik Level ' + S.level + '!');
+    AudioSys.levelup();
+    burst(S.player.x, S.player.y - 20, PAL.emas, 16, 110);
+    checkVictory();
+  }
+}
+function checkVictory() {
+  if (!S.victoryShown && S.level >= 10 && S.upgrades.rumahkaca) {
+    S.victory = true; S.victoryShown = true;
+    AudioSys.levelup();
+  }
+}
+
+/* ======================== SISTEM: QUEST ========================== */
+function makeQuests() {
+  const pool = [];
+  const unlocked = CROPS.filter(c => S.level >= c.level);
+  const qc = unlocked[randi(0, unlocked.length - 1)];
+  pool.push({ type:'harvest', crop: qc.id, target: randi(3, 6), label: 'Panen ' + 'N ' + qc.nama, reward: 40 });
+  pool.push({ type:'water', target: randi(10, 18), label: 'Siram N tanaman', reward: 30 });
+  pool.push({ type:'plant', target: randi(5, 9), label: 'Tanam N bibit', reward: 25 });
+  pool.push({ type:'sell', target: randi(4, 8), label: 'Jual N hasil panen', reward: 35 });
+  pool.push({ type:'earn', target: randi(80, 160), label: 'Dapat N koin dari penjualan', reward: 45 });
+  pool.push({ type:'shoo', target: randi(1, 3), label: 'Usir N hama', reward: 30 });
+  // Ambil 3 quest berbeda secara acak.
+  const chosen = [];
+  while (chosen.length < 3 && pool.length) {
+    const i = randi(0, pool.length - 1);
+    chosen.push(pool.splice(i, 1)[0]);
+  }
+  S.quests = chosen.map(q => ({
+    type: q.type, crop: q.crop || null, target: q.target, progress: 0,
+    reward: q.reward, done: false,
+    label: q.label.replace('N', q.target),
+  }));
+}
+function questEvent(type, n, cropId) {
+  S.quests.forEach(q => {
+    if (q.done || q.type !== type) return;
+    if (type === 'harvest' && q.crop !== cropId) return;
+    q.progress += n;
+    if (q.progress >= q.target) {
+      q.done = true;
+      S.coins += q.reward;
+      notify('Quest selesai! +' + q.reward + ' koin');
+      AudioSys.sell();
+    }
+  });
+}
+
+/* ========================= SAVE / LOAD =========================== */
+function saveGame() {
+  try {
+    const data = {
+      coins: S.coins, xp: S.xp, level: S.level, totalHarvests: S.totalHarvests,
+      day: S.day, seasonIdx: S.seasonIdx, dayTime: S.dayTime,
+      weather: S.weather, landStage: S.landStage, grid: S.grid,
+      seeds: S.seeds, harvest: S.harvest, fertilizer: S.fertilizer,
+      selected: S.selected, upgrades: S.upgrades,
+      quests: S.quests, shopPrices: S.shopPrices, shopTrend: S.shopTrend,
+      victoryShown: S.victoryShown, muted: S.muted,
+      px: S.player.x, py: S.player.y,
+    };
+    localStorage.setItem(CONFIG.SAVE_KEY, JSON.stringify(data));
+  } catch (e) { /* localStorage tidak tersedia: abaikan */ }
+}
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(CONFIG.SAVE_KEY);
+    if (!raw) return false;
+    const d = JSON.parse(raw);
+    S = newGame();
+    Object.assign(S, {
+      coins: d.coins, xp: d.xp, level: d.level, totalHarvests: d.totalHarvests,
+      day: d.day, seasonIdx: d.seasonIdx, dayTime: d.dayTime,
+      weather: d.weather || 'cerah', landStage: d.landStage || 0,
+      seeds: d.seeds, harvest: d.harvest, fertilizer: d.fertilizer || 0,
+      selected: d.selected || 0, upgrades: d.upgrades,
+      quests: d.quests || [], shopPrices: d.shopPrices || {}, shopTrend: d.shopTrend || {},
+      victoryShown: !!d.victoryShown, muted: !!d.muted,
+    });
+    S.grid = makeGrid(CONFIG.LAND_STAGES[S.landStage], d.grid);
+    S.player.x = d.px || 640; S.player.y = d.py || 580;
+    if (!S.quests.length) makeQuests();
+    if (!Object.keys(S.shopPrices).length) rollShopPrices();
+    return true;
+  } catch (e) { return false; }
+}
+function resetGame() {
+  try { localStorage.removeItem(CONFIG.SAVE_KEY); } catch (e) {}
+  S = newGame();
+  rollShopPrices(); makeQuests();
+  notify('Permainan dimulai ulang.');
+}
+
+/* ===================== AKSI PEMAIN (KONTEKSTUAL) ===================== */
+function nearestPlot() {
+  // Prioritas: bedeng yang sedang dipijak pemain; selain itu yang terdekat.
+  const standing = plotAt(S.player.x, S.player.y);
+  if (standing) {
+    return { r: standing.r, c: standing.c, p: S.grid[standing.r][standing.c], ctr: plotCenter(standing.r, standing.c) };
+  }
+  let best = null, bd = CONFIG.INTERACT_R;
+  forEachPlot((p, r, c) => {
+    const ctr = plotCenter(r, c);
+    const d = dist(S.player.x, S.player.y, ctr.x, ctr.y);
+    if (d < bd) { bd = d; best = { r, c, p, ctr }; }
+  });
+  return best;
+}
+const SELL_BOX = { x: 86, y: 400, w: 92, h: 70 };
+function nearSellBox() {
+  return dist(S.player.x, S.player.y, SELL_BOX.x + SELL_BOX.w / 2, SELL_BOX.y + SELL_BOX.h / 2) < 110;
+}
+function doActionOnPlot(r, c) {
+  const p = S.grid[r][c];
+  const ctr = plotCenter(r, c);
+  S.player.dir = ctr.x >= S.player.x ? 1 : -1;
+  if (!p.crop) {
+    // Tanam bibit terpilih.
+    const def = CROPS[S.selected];
+    if (S.level < def.level) { AudioSys.error(); notify(def.nama + ' terbuka di Level ' + def.level); return; }
+    if (S.seeds[def.id] <= 0) { AudioSys.error(); notify('Bibit ' + def.nama + ' habis! Beli di toko (B).'); return; }
+    S.seeds[def.id]--;
+    p.crop = def.id; p.growth = 0;
+    if (S.fertilizer > 0) { S.fertilizer--; p.fertilized = true; floatText(ctr.x, ctr.y - 26, 'Pupuk dipakai!', '#6a8f3c'); }
+    burst(ctr.x, ctr.y, '#a9805a', 6, 50);
+    AudioSys.plant(); questEvent('plant', 1);
+  } else if (p.growth >= 1) {
+    // Panen.
+    const def = CROP_BY_ID[p.crop];
+    if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Jual dulu hasil panen.'); return; }
+    S.harvest[p.crop]++;
+    S.totalHarvests++;
+    addXp(8 + Math.round(def.jual / 10));
+    questEvent('harvest', 1, p.crop);
+    floatText(ctr.x, ctr.y - 30, '+' + def.nama, '#4e7a2e');
+    burst(ctr.x, ctr.y - 8, def.warna, 10, 85);
+    burst(ctr.x, ctr.y - 8, '#7ab648', 6, 60);
+    p.crop = null; p.growth = 0; p.fertilized = false;
+    AudioSys.harvest();
+  } else {
+    // Siram.
+    if (p.moisture >= 0.95) { notify('Tanah sudah basah.'); return; }
+    p.moisture = 1;
+    S.player.waterT = 0.65; S.player.waterTarget = { x: ctr.x, y: ctr.y };
+    AudioSys.water(); questEvent('water', 1);
+  }
+  saveGame();
+}
+function doInteract() {
+  // Prioritas: hama dekat -> bedeng -> kotak jual.
+  const pest = S.pests.find(p => !p.flee && dist(S.player.x, S.player.y, p.x, p.y) < 78);
+  if (pest) { shooPest(pest); return; }
+  const np = nearestPlot();
+  if (np) { doActionOnPlot(np.r, np.c); return; }
+  if (nearSellBox()) { sellAll(); return; }
+}
+function updatePlayer(dt) {
+  const pl = S.player;
+  let mx = 0, my = 0;
+  if (keys['arrowleft'] || keys['a']) mx -= 1;
+  if (keys['arrowright'] || keys['d']) mx += 1;
+  if (keys['arrowup'] || keys['w']) my -= 1;
+  if (keys['arrowdown'] || keys['s']) my += 1;
+  if (mx || my) pl.target = null; // input keyboard membatalkan target klik
+  if (!mx && !my && pl.target) {
+    const t = pl.target;
+    const d = dist(pl.x, pl.y, t.x, t.y);
+    const arriveR = t.kind === 'pest' ? 60 : 30;
+    if (d <= arriveR) {
+      if (t.kind === 'plot') doActionOnPlot(t.r, t.c);
+      else if (t.kind === 'sell') sellAll();
+      else if (t.kind === 'pest' && t.pest && !t.pest.flee) shooPest(t.pest);
+      pl.target = null;
+    } else {
+      mx = (t.x - pl.x) / d; my = (t.y - pl.y) / d;
+    }
+  }
+  const len = Math.hypot(mx, my);
+  pl.moving = len > 0;
+  if (len > 0) {
+    pl.x += mx / len * CONFIG.PLAYER_SPEED * dt;
+    pl.y += my / len * CONFIG.PLAYER_SPEED * dt;
+    if (mx) pl.dir = mx > 0 ? 1 : -1;
+    pl.walk += dt * 10;
+  }
+  pl.x = clamp(pl.x, 24, CONFIG.W - 24);
+  pl.y = clamp(pl.y, 96, CONFIG.H - 96);
+  // Animasi menyiram: tetesan air dari penyiram ke bedeng.
+  if (pl.waterT > 0) {
+    pl.waterT -= dt;
+    const t = pl.waterTarget || { x: pl.x + pl.dir * 40, y: pl.y + 10 };
+    for (let i = 0; i < 3; i++) {
+      S.particles.push({
+        x: pl.x + pl.dir * 36 + rand(-3, 3), y: pl.y + 2,
+        vx: (t.x - pl.x) * rand(1.2, 1.8), vy: rand(-30, 10),
+        life: rand(0.3, 0.55), t: 0, color: PAL.biruAir, size: rand(1.6, 2.8), grav: 420,
+      });
+    }
+  }
+}
+
+/* ========================= MODE DEMO (F9) ========================== */
+function demoMode() {
+  S.coins = 150;
+  S.level = 8; S.xp = 40;                       // level 8: semua 8 bibit terbuka
+  S.seasonIdx = 0; S.day = 3; S.dayTime = 0.34; // Musim Semi hari ke-3, siang hari
+  S.weather = 'cerah'; S.weatherT = 0;
+  // Bibit 3-5 per jenis; hasil panen bervariasi per jenis.
+  const seedFill = [4, 3, 5, 4, 3, 5, 4, 3];
+  const harvestFill = [4, 7, 12, 3, 9, 5, 6, 8];
+  CROPS.forEach((c, i) => { S.seeds[c.id] = seedFill[i]; S.harvest[c.id] = harvestFill[i]; });
+  S.fertilizer = 3;
+  S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
+  S.pests.length = 0;
+  makeQuests();
+  // Isi kebun: 8 jenis tanaman x 3 tahap (kecambah, muda, siap panen).
+  const stageGrowth = [0.18, 0.55, 1];
+  const moist = [1, 0.6, 0.15, 0.9, 0.45, 1, 0.7, 0.2, 0.85, 0.5, 1, 0.35];
+  let i = 0;
+  forEachPlot((p, r, c) => {
+    if ((r * 7 + c) % 13 === 4) { p.crop = null; p.growth = 0; p.moisture = 0.5; return; } // beberapa bedeng kosong
+    p.crop = CROPS[i % CROPS.length].id;
+    p.growth = stageGrowth[Math.floor(i / CROPS.length) % 3];
+    p.moisture = moist[i % moist.length];
+    p.fertilized = i % 7 === 0;
+    i++;
+  });
+  // Petani di sisi kiri kebun (di luar pagar, dekat kotak JUAL) menghadap kebun sambil menyiram.
+  const o = gridOrigin();
+  const target = plotCenter(2, 0);
+  S.player.x = o.x - 52; S.player.y = target.y; S.player.dir = 1; S.player.target = null;
+  S.player.waterT = 3; S.player.waterTarget = target;
+  notify('Mode demo aktif — kebun terisi untuk screenshot.', 3); // banner hilang otomatis setelah 3 detik
+  saveGame();
+}
+
+/* ================================ INPUT ============================== */
+const keys = {};
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function canvasPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * (CONFIG.W / rect.width),
+    y: (e.clientY - rect.top) * (CONFIG.H / rect.height),
+  };
+}
+canvas.addEventListener('mousemove', e => { S.mouse = canvasPos(e); });
+canvas.addEventListener('mousedown', e => {
+  AudioSys.ensure();
+  const m = canvasPos(e); S.mouse = m;
+  if (S.helpOpen) { S.helpOpen = false; return; }
+  if (S.victory) { S.victory = false; return; }
+  // Tombol UI (toko, mute, reset, dll) punya prioritas.
+  for (const b of S.uiButtons) {
+    if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) {
+      b.action(); return;
+    }
+  }
+  if (S.shopOpen) return;
+  // Klik hama: usir (jalan mendekat bila jauh).
+  const pest = S.pests.find(p => !p.flee && dist(m.x, m.y, p.x, p.y) < 26);
+  if (pest) {
+    if (dist(S.player.x, S.player.y, pest.x, pest.y) < 78) shooPest(pest);
+    else S.player.target = { kind: 'pest', pest, x: pest.x, y: pest.y };
+    return;
+  }
+  // Klik kotak jual: jalan ke sana lalu jual semua.
+  if (m.x >= SELL_BOX.x && m.x <= SELL_BOX.x + SELL_BOX.w && m.y >= SELL_BOX.y && m.y <= SELL_BOX.y + SELL_BOX.h) {
+    S.player.target = { kind: 'sell', x: SELL_BOX.x + SELL_BOX.w / 2, y: SELL_BOX.y + SELL_BOX.h + 26 };
+    return;
+  }
+  // Klik bedeng: jalan ke sana lalu beraksi.
+  const pa = plotAt(m.x, m.y);
+  if (pa) {
+    const ctr = plotCenter(pa.r, pa.c);
+    S.player.target = { kind: 'plot', r: pa.r, c: pa.c, x: ctr.x, y: ctr.y };
+    return;
+  }
+  // Klik tanah kosong: jalan ke titik itu.
+  S.player.target = { kind: 'walk', x: m.x, y: m.y };
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  const d = e.deltaY > 0 ? 1 : -1;
+  S.selected = (S.selected + d + CROPS.length) % CROPS.length;
+}, { passive: false });
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  AudioSys.ensure();
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+  if (S.helpOpen && k !== 'f9') { S.helpOpen = false; return; }
+  if (S.victory) { S.victory = false; return; }
+  if (k === 'f9') { e.preventDefault(); demoMode(); return; }
+  if (k === 'escape') { S.shopOpen = false; return; }
+  if (k === 'b') { S.shopOpen = !S.shopOpen; AudioSys.click(); return; }
+  if (k === 'h') { S.helpOpen = true; return; }
+  if (k === 'm') { S.muted = !S.muted; AudioSys.setRain(false); notify(S.muted ? 'Suara mati.' : 'Suara nyala.'); return; }
+  if (S.shopOpen) return;
+  if (k === 'e') doInteract();
+  const num = parseInt(k, 10);
+  if (num >= 1 && num <= 8) S.selected = num - 1;
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+/* ================================ RENDER ============================= */
+function rr(x, y, w, h, r) { // rounded rect path
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function text(str, x, y, size, color, align, bold, font) {
+  ctx.font = (bold ? 'bold ' : '') + size + 'px ' + (font || 'system-ui, sans-serif');
+  ctx.fillStyle = color || PAL.teks;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+}
+// Dekorasi statis (posisi tetap agar tidak berubah-ubah).
+const DECOR = (() => {
+  const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(12345);
+  const flowers = [], tufts = [];
+  for (let i = 0; i < 46; i++) flowers.push({ x: rnd() * 1280, y: 90 + rnd() * 540, c: ['#f6d365','#f2a7bb','#ffffff','#e88ca0'][i % 4] });
+  for (let i = 0; i < 60; i++) tufts.push({ x: rnd() * 1280, y: 90 + rnd() * 540, s: 0.7 + rnd() * 0.7 });
+  return { flowers, tufts, trees: [{x:64,y:150,s:1.1},{x:1224,y:345,s:1.25},{x:96,y:620,s:0.95},{x:1196,y:612,s:1.05}] };
+})();
+
+// Dekorasi di luar kebun (digambar lewat kode): gubuk, tong air, kayu, jalan, semak, bunga.
+function drawDecorations(s) {
+  const o = gridOrigin();
+  // Jalan setapak dari kotak JUAL ke gerbang kiri kebun.
+  ctx.fillStyle = '#d9bc8a';
+  rr(190, o.y + o.w / 2 - 14, o.x - 190 - 8, 28, 12); ctx.fill();
+  ctx.fillStyle = 'rgba(160,120,70,0.35)';
+  for (let x = 210; x < o.x - 30; x += 34) { ctx.beginPath(); ctx.ellipse(x, o.y + o.w / 2 + ((x / 34) % 2 ? 5 : -5), 7, 4, 0, 0, 7); ctx.fill(); }
+  // Gubuk kecil (kiri atas, di bawah pohon, tidak menutupi HUD).
+  const hx = 150, hy = 128;
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(hx + 36, hy + 62, 42, 8, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#c9a06b'; rr(hx, hy + 22, 72, 40, 4); ctx.fill();
+  ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#a05c3a';
+  ctx.beginPath(); ctx.moveTo(hx - 8, hy + 24); ctx.lineTo(hx + 36, hy - 4); ctx.lineTo(hx + 80, hy + 24); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#7a5230'; rr(hx + 28, hy + 38, 16, 24, 3); ctx.fill(); // pintu
+  ctx.fillStyle = '#f6e3a1'; rr(hx + 8, hy + 32, 12, 12, 2); ctx.fill();  // jendela
+  ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 1.4; ctx.stroke();
+  // Tong air dekat kotak JUAL.
+  const bx = 212, by = 452;
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(bx + 14, by + 38, 18, 5, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#8a5a33'; rr(bx, by, 28, 36, 6); ctx.fill();
+  ctx.strokeStyle = '#6b4423'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(bx, by + 11); ctx.lineTo(bx + 28, by + 11); ctx.moveTo(bx, by + 25); ctx.lineTo(bx + 28, by + 25); ctx.stroke();
+  ctx.fillStyle = '#7fa8c9'; ctx.beginPath(); ctx.ellipse(bx + 14, by + 3, 12, 4, 0, 0, 7); ctx.fill(); // air
+  // Tumpukan kayu bakar.
+  const wx = 196, wy = 520;
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(wx + 26, wy + 30, 34, 6, 0, 0, 7); ctx.fill();
+  [[0,16],[16,16],[32,16],[8,4],[24,4]].forEach(d => {
+    ctx.fillStyle = '#9c6b3f'; rr(wx + d[0], wy + d[1], 20, 11, 5); ctx.fill();
+    ctx.fillStyle = '#d9b98a'; ctx.beginPath(); ctx.arc(wx + d[0] + 4, wy + d[1] + 5.5, 3.4, 0, 7); ctx.fill();
+  });
+  // Semak-semak di tepi.
+  [[300,150],[1050,170],[330,560],[1020,540],[1150,470]].forEach(p => {
+    ctx.fillStyle = s.daun;
+    ctx.beginPath(); ctx.arc(p[0], p[1], 15, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(p[0] - 12, p[1] + 5, 10, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(p[0] + 12, p[1] + 5, 10, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.beginPath(); ctx.arc(p[0] - 4, p[1] - 5, 6, 0, 7); ctx.fill();
+  });
+  // Rumpun bunga warna-warni.
+  [[260,240],[1080,260],[250,470],[1100,420],[420,600],[900,600]].forEach((p, i) => {
+    const cols = ['#f2a7bb', '#f6d365', '#ffffff', '#e88ca0'];
+    for (let j = 0; j < 4; j++) {
+      const fx = p[0] + (j % 2) * 12 - 6, fy = p[1] + Math.floor(j / 2) * 10 - 4;
+      ctx.strokeStyle = s.daun; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(fx, fy + 6); ctx.lineTo(fx, fy); ctx.stroke();
+      ctx.fillStyle = cols[(i + j) % 4];
+      for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; ctx.beginPath(); ctx.arc(fx + Math.cos(a) * 3, fy + Math.sin(a) * 3, 2.4, 0, 7); ctx.fill(); }
+      ctx.fillStyle = '#f6d365'; ctx.beginPath(); ctx.arc(fx, fy, 1.8, 0, 7); ctx.fill();
+    }
+  });
+}
+
+function drawBackground() {
+  const s = season();
+  ctx.fillStyle = s.rumput; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+  // Rumput belang halus.
+  ctx.fillStyle = s.rumputGelap;
+  for (let i = 0; i < 8; i++) if (i % 2 === 0) ctx.fillRect(0, 90 + i * 80, CONFIG.W, 40);
+  // Jalan tanah di tengah bawah.
+  ctx.fillStyle = '#d9bc8a';
+  rr(600, 600, 80, 120, 18); ctx.fill();
+  // Rerumputan & bunga dekoratif.
+  ctx.strokeStyle = s.daun; ctx.lineWidth = 2;
+  DECOR.tufts.forEach(t => {
+    ctx.beginPath();
+    ctx.moveTo(t.x, t.y); ctx.lineTo(t.x - 3 * t.s, t.y - 7 * t.s);
+    ctx.moveTo(t.x, t.y); ctx.lineTo(t.x + 3 * t.s, t.y - 8 * t.s);
+    ctx.stroke();
+  });
+  DECOR.flowers.forEach(f => {
+    ctx.fillStyle = f.c;
+    ctx.beginPath(); ctx.arc(f.x, f.y, 2.6, 0, 7); ctx.fill();
+  });
+  // Pohon.
+  DECOR.trees.forEach(t => {
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    ctx.beginPath(); ctx.ellipse(t.x + 6, t.y + 26 * t.s, 30 * t.s, 9 * t.s, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#7a5230'; ctx.fillRect(t.x - 4 * t.s, t.y, 8 * t.s, 26 * t.s);
+    ctx.fillStyle = s.daun;
+    ctx.beginPath(); ctx.arc(t.x, t.y - 16 * t.s, 26 * t.s, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(t.x - 18 * t.s, t.y - 4 * t.s, 18 * t.s, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(t.x + 18 * t.s, t.y - 4 * t.s, 18 * t.s, 0, 7); ctx.fill();
+  });
+  drawDecorations(s);
+  // Pagar mengelilingi kebun.
+  const o = gridOrigin(), pad = 16;
+  ctx.strokeStyle = '#a9805a'; ctx.lineWidth = 4;
+  ctx.strokeRect(o.x - pad, o.y - pad, o.w + pad * 2, o.w + pad * 2);
+  ctx.fillStyle = '#8a5a33';
+  for (let x = o.x - pad; x <= o.x + o.w + pad; x += 42) {
+    ctx.fillRect(x - 3, o.y - pad - 5, 6, 12); ctx.fillRect(x - 3, o.y + o.w + pad - 7, 6, 12);
+  }
+  for (let y = o.y - pad; y <= o.y + o.w + pad; y += 42) {
+    ctx.fillRect(o.x - pad - 5, y - 3, 12, 6); ctx.fillRect(o.x + o.w + pad - 7, y - 3, 12, 6);
+  }
+}
+
+function drawPlot(p, r, c) {
+  const ctr = plotCenter(r, c);
+  const x = ctr.x - CONFIG.PLOT / 2, y = ctr.y - CONFIG.PLOT / 2;
+  // Tanah: kering lebih terang, basah lebih gelap.
+  ctx.fillStyle = lerpColor(PAL.tanahKering, PAL.tanahBasah, p.moisture);
+  rr(x, y, CONFIG.PLOT, CONFIG.PLOT, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(107,66,38,0.55)'; ctx.lineWidth = 2; ctx.stroke();
+  // Garis alur tanah.
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 2;
+  for (let i = 1; i <= 2; i++) {
+    ctx.beginPath(); ctx.moveTo(x + 6, y + i * CONFIG.PLOT / 3); ctx.lineTo(x + CONFIG.PLOT - 6, y + i * CONFIG.PLOT / 3); ctx.stroke();
+  }
+  if (p.crop) drawCrop(CROP_BY_ID[p.crop], cropStage(p), ctr.x, ctr.y + 8, S.time + (r * 7 + c * 3) * 0.7, p.growth);
+  // Indikator siap panen: kilau + tanda seru kecil.
+  if (p.crop && p.growth >= 1) {
+    const bob = Math.sin(S.time * 3 + r + c) * 2;
+    ctx.fillStyle = PAL.emas;
+    ctx.beginPath(); ctx.arc(ctr.x + 16, ctr.y - 16 + bob, 7, 0, 7); ctx.fill();
+    text('!', ctr.x + 16, ctr.y - 16 + bob, 11, '#6b4e12', 'center', true);
+  }
+  // Indikator kering: tetes air biru.
+  if (p.crop && p.growth < 1 && p.moisture < 0.25) {
+    ctx.fillStyle = PAL.biruAir;
+    ctx.beginPath();
+    ctx.moveTo(ctr.x - 16, ctr.y - 22);
+    ctx.quadraticCurveTo(ctr.x - 21, ctr.y - 12, ctr.x - 16, ctr.y - 9);
+    ctx.quadraticCurveTo(ctr.x - 11, ctr.y - 12, ctr.x - 16, ctr.y - 22);
+    ctx.fill();
+  }
+  // Pupuk: titik kuning di tanah.
+  if (p.fertilized && p.crop) {
+    ctx.fillStyle = '#e8d44d';
+    [[-12,10],[8,14],[14,-4]].forEach(d => { ctx.beginPath(); ctx.arc(ctr.x + d[0], ctr.y + d[1], 2, 0, 7); ctx.fill(); });
+  }
+  // Sorotan hover.
+  const pa = plotAt(S.mouse.x, S.mouse.y);
+  if (pa && pa.r === r && pa.c === c && !S.shopOpen) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 2.5;
+    rr(x - 2, y - 2, CONFIG.PLOT + 4, CONFIG.PLOT + 4, 8); ctx.stroke();
+  }
+}
+
+/* ---- Menggambar tanaman: 8 jenis x 3 tahap, siluet & warna khas ---- */
+function drawCrop(def, stage, x, y, t, growth) {
+  const sway = Math.sin(t * 1.6) * 0.06; // goyangan halus
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(sway);
+  const leaf = '#4e9b47', leafD = '#3c7d38';
+  if (stage === 0) {
+    // Kecambah: SATU tunas kecil saja, tanah bedeng tetap kelihatan jelas.
+    ctx.strokeStyle = leafD; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -5); ctx.stroke();
+    ctx.fillStyle = '#7cc46a';
+    ctx.beginPath(); ctx.ellipse(-2.6, -6, 3, 1.8, -0.6, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(2.6, -6, 3, 1.8, 0.6, 0, 7); ctx.fill();
+    ctx.restore(); return;
+  }
+  if (stage === 1) {
+    // Muda: ~2x lebih tinggi dari kecambah, daun lebih banyak, warna lebih tua.
+    ctx.scale(1.55, 1.85);
+    ctx.fillStyle = leafD;
+    [[-7,-4],[7,-4],[0,-9],[-4,-11],[5,-12],[-9,-8],[9,-9],[0,-14]].forEach(d => {
+      ctx.beginPath(); ctx.ellipse(d[0], d[1], 6, 3.6, d[0] * 0.05, 0, 7); ctx.fill();
+    });
+    ctx.fillStyle = '#2f6b2c';
+    ctx.beginPath(); ctx.ellipse(0, -6, 5, 3, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(-5, -13, 4.6, 2.8, -0.3, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(6, -15, 4.6, 2.8, 0.3, 0, 7); ctx.fill();
+    if (def.id === 'bunga' || def.id === 'jagung') { // batang meninggi
+      ctx.strokeStyle = leafD; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -18); ctx.stroke();
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.ellipse(-5, -14, 5, 2.4, -0.7, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(5, -16, 5, 2.4, 0.7, 0, 7); ctx.fill();
+    }
+    if (def.id === 'anggur') { // rambatan kecil di tiang
+      ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -16); ctx.stroke();
+    }
+    ctx.restore(); return;
+  }
+  // Tahap 2: siap panen — buah/bunga BESAR berwarna, jelas dari jauh.
+  ctx.scale(1.4, 1.4);
+  switch (def.id) {
+    case 'wortel': // daun hijau lebat + ujung oranye mengintip
+      ctx.fillStyle = leaf;
+      [[-8,-10],[0,-14],[8,-10],[-4,-16],[5,-17]].forEach(d => {
+        ctx.beginPath(); ctx.ellipse(d[0], d[1], 6.5, 3.2, d[0] * 0.06, 0, 7); ctx.fill();
+      });
+      ctx.fillStyle = def.warna;
+      ctx.beginPath(); ctx.moveTo(-4, -4); ctx.lineTo(4, -4); ctx.lineTo(0, 3); ctx.closePath(); ctx.fill();
+      break;
+    case 'stroberi': // semak rendah + buah merah berbintik
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.ellipse(0, -7, 13, 7, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = def.warna;
+      [[-8,-5],[0,-9],[8,-4],[-3,-3],[5,-11]].forEach(d => {
+        ctx.beginPath(); ctx.arc(d[0], d[1], 3.4, 0, 7); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(d[0] - 1, d[1] - 1, 0.9, 0, 7); ctx.fill(); ctx.fillStyle = def.warna;
+      });
+      break;
+    case 'tomat': // semak rambat + tomat merah bulat
+      ctx.fillStyle = leafD;
+      ctx.beginPath(); ctx.ellipse(0, -12, 12, 10, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.ellipse(-6, -16, 7, 5, -0.4, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(7, -15, 7, 5, 0.4, 0, 7); ctx.fill();
+      ctx.fillStyle = def.warna;
+      [[-7,-9],[1,-14],[8,-8],[3,-5]].forEach(d => {
+        ctx.beginPath(); ctx.arc(d[0], d[1], 4.2, 0, 7); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.beginPath(); ctx.arc(d[0] - 1.4, d[1] - 1.4, 1.3, 0, 7); ctx.fill(); ctx.fillStyle = def.warna;
+      });
+      break;
+    case 'bunga': // batang tinggi + kelopak kuning + pusat cokelat
+      ctx.strokeStyle = leafD; ctx.lineWidth = 3.5;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -26); ctx.stroke();
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.ellipse(-6, -12, 6, 2.8, -0.7, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(6, -17, 6, 2.8, 0.7, 0, 7); ctx.fill();
+      ctx.fillStyle = def.warna;
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * Math.PI * 2;
+        ctx.beginPath(); ctx.ellipse(Math.cos(a) * 7, -30 + Math.sin(a) * 7, 4.6, 2.6, a, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = '#7a4a21';
+      ctx.beginPath(); ctx.arc(0, -30, 5.4, 0, 7); ctx.fill();
+      break;
+    case 'cabai': // semak + cabai merah menjuntai
+      ctx.fillStyle = leaf;
+      ctx.beginPath(); ctx.ellipse(0, -11, 12, 9, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = def.warna;
+      [[-8,-7],[0,-13],[8,-6],[-3,-4],[6,-14]].forEach(d => {
+        ctx.save(); ctx.translate(d[0], d[1]); ctx.rotate(0.5);
+        ctx.beginPath(); ctx.ellipse(0, 3, 2.2, 5, 0, 0, 7); ctx.fill();
+        ctx.restore();
+      });
+      break;
+    case 'anggur': // rambatan di tiang + tandan ungu
+      ctx.strokeStyle = '#8a5a33'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(-9, 0); ctx.lineTo(-9, -24); ctx.moveTo(9, 0); ctx.lineTo(9, -24); ctx.moveTo(-9, -22); ctx.lineTo(9, -22); ctx.stroke();
+      ctx.fillStyle = leaf;
+      [[-8,-20],[0,-24],[8,-19],[-4,-15],[5,-16]].forEach(d => {
+        ctx.beginPath(); ctx.ellipse(d[0], d[1], 5.4, 3, d[0] * 0.05, 0, 7); ctx.fill();
+      });
+      ctx.fillStyle = def.warna;
+      [[-5,-13],[6,-12]].forEach(d => {
+        [[0,0],[-2.6,3],[2.6,3],[0,5.6]].forEach(o => { ctx.beginPath(); ctx.arc(d[0] + o[0], d[1] + o[1], 2.7, 0, 7); ctx.fill(); });
+      });
+      break;
+    case 'jagung': // batang tinggi + tongkol kuning
+      ctx.strokeStyle = leafD; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -28); ctx.stroke();
+      ctx.fillStyle = leaf;
+      [[-7,-10],[7,-14],[-6,-20],[6,-24]].forEach(d => {
+        ctx.beginPath(); ctx.ellipse(d[0], d[1], 7, 2.6, d[0] > 0 ? 0.7 : -0.7, 0, 7); ctx.fill();
+      });
+      ctx.fillStyle = def.warna;
+      ctx.save(); ctx.translate(4, -16); ctx.rotate(0.35);
+      rr(-3, -8, 6, 13, 3); ctx.fill(); ctx.restore();
+      ctx.save(); ctx.translate(-4, -11); ctx.rotate(-0.35);
+      rr(-3, -7, 6, 11, 3); ctx.fill(); ctx.restore();
+      break;
+    case 'labu': // rambatan tanah + labu oranye besar
+      ctx.fillStyle = leaf;
+      [[-11,-3],[11,-3],[0,-7],[-6,-9],[7,-10]].forEach(d => {
+        ctx.beginPath(); ctx.ellipse(d[0], d[1], 7, 3.6, d[0] * 0.04, 0, 7); ctx.fill();
+      });
+      ctx.fillStyle = def.warna;
+      ctx.beginPath(); ctx.ellipse(0, -5, 10, 7.5, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(160,80,10,0.6)'; ctx.lineWidth = 1.6;
+      [-5, 0, 5].forEach(dx => { ctx.beginPath(); ctx.ellipse(dx, -5, 3.4, 7, 0, 0, 7); ctx.stroke(); });
+      ctx.fillStyle = leafD; ctx.fillRect(-1.5, -15, 3, 4);
+      break;
+  }
+  ctx.restore();
+}
+
+function drawSellBox() {
+  const b = SELL_BOX;
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(b.x + b.w / 2, b.y + b.h + 6, b.w / 2, 8, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#a9805a'; rr(b.x, b.y, b.w, b.h, 6); ctx.fill();
+  ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 3; ctx.stroke();
+  ctx.strokeStyle = 'rgba(107,66,38,0.6)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(b.x, b.y + b.h / 2); ctx.lineTo(b.x + b.w, b.y + b.h / 2); ctx.stroke();
+  // Papan tanda JUAL.
+  ctx.fillStyle = PAL.krem; rr(b.x + 14, b.y - 24, b.w - 28, 22, 5); ctx.fill();
+  ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 2; ctx.stroke();
+  text('JUAL', b.x + b.w / 2, b.y - 12, 14, PAL.cokelatTua, 'center', true);
+  // Koin di atas kotak.
+  ctx.fillStyle = PAL.emas;
+  ctx.beginPath(); ctx.arc(b.x + b.w / 2 - 12, b.y + 18, 7, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(b.x + b.w / 2 + 8, b.y + 22, 6, 0, 7); ctx.fill();
+  text('E', b.x + b.w / 2 - 12, b.y + 18, 9, '#8a6d1f', 'center', true);
+  if (nearSellBox()) text('Tekan E untuk jual semua', b.x + b.w / 2, b.y + b.h + 22, 12, PAL.teks, 'center', true);
+}
+
+function drawFarmer() {
+  const pl = S.player;
+  const bob = pl.moving ? Math.abs(Math.sin(pl.walk)) * 2.5 : 0;
+  const x = pl.x, y = pl.y - bob;
+  // Bayangan lembut.
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath(); ctx.ellipse(pl.x, pl.y + 20, 15, 5, 0, 0, 7); ctx.fill();
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(pl.dir, 1);
+  // Kaki (animasi jalan).
+  const legSwing = pl.moving ? Math.sin(pl.walk) * 5 : 0;
+  ctx.fillStyle = '#5b6e8c';
+  ctx.fillRect(-7 + legSwing * 0.4, 8, 5.5, 11);
+  ctx.fillRect(2 - legSwing * 0.4, 8, 5.5, 11);
+  // Badan (kemeja hijau).
+  ctx.fillStyle = '#3f8f5f'; rr(-9, -8, 18, 18, 5); ctx.fill();
+  ctx.fillStyle = '#357a4f'; rr(-9, 4, 18, 6, 3); ctx.fill();
+  // Lengan kiri.
+  ctx.fillStyle = '#3f8f5f'; rr(-13, -6, 5, 12, 2.5); ctx.fill();
+  ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(-10.5, 7, 3, 0, 7); ctx.fill();
+  // Lengan kanan memegang penyiram (watering can) — selalu terlihat di tangan.
+  // Corong miring lebih jauh saat menyiram.
+  const watering = pl.waterT > 0;
+  const tilt = watering ? 0.6 : 0.15;
+  ctx.save();
+  ctx.translate(10, -2);
+  ctx.rotate(tilt);
+  ctx.fillStyle = '#3f8f5f'; rr(-2, -2, 5, 11, 2.5); ctx.fill(); // lengan
+  ctx.fillStyle = '#f2c79b'; ctx.beginPath(); ctx.arc(1, 9, 3, 0, 7); ctx.fill(); // tangan
+  // Badan penyiram (diperbesar ~1.5x) dengan outline tipis + highlight.
+  ctx.fillStyle = '#7fa8c9'; rr(-3, 4, 23, 17, 4); ctx.fill();
+  ctx.strokeStyle = '#4a6f8f'; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.fillStyle = '#a9cbe4'; rr(-1, 6, 19, 5, 2.5); ctx.fill(); // highlight atas
+  ctx.fillStyle = 'rgba(255,255,255,0.5)'; rr(0, 13, 5, 6, 2); ctx.fill(); // kilau samping
+  // Corong (spout) + kepala siram.
+  ctx.strokeStyle = '#6b93b5'; ctx.lineWidth = 4.6;
+  ctx.beginPath(); ctx.moveTo(19, 8); ctx.lineTo(29, 2); ctx.stroke();
+  ctx.fillStyle = '#5d84a6';
+  ctx.beginPath(); ctx.ellipse(30.5, 1.2, 4.6, 3, -0.5, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#4a6f8f'; ctx.lineWidth = 1.2; ctx.stroke();
+  // Gagang atas.
+  ctx.strokeStyle = '#5d84a6'; ctx.lineWidth = 2.8;
+  ctx.beginPath(); ctx.arc(8.5, 4, 7, Math.PI, 0); ctx.stroke();
+  ctx.restore();
+  // Kepala + topi jerami.
+  ctx.fillStyle = '#f2c79b';
+  ctx.beginPath(); ctx.arc(0, -15, 8, 0, 7); ctx.fill();
+  ctx.fillStyle = '#333';
+  ctx.beginPath(); ctx.arc(3, -15, 1.3, 0, 7); ctx.fill();
+  ctx.fillStyle = '#e8c96a';
+  ctx.beginPath(); ctx.ellipse(0, -19, 13, 3.6, 0, 0, 7); ctx.fill(); // pinggiran topi
+  ctx.beginPath(); ctx.arc(0, -20, 7, Math.PI, 0); ctx.fill();        // kubah topi
+  ctx.fillStyle = '#c9a13d'; ctx.fillRect(-7, -21, 14, 2.4);           // pita topi
+  ctx.restore();
+}
+
+function drawPests() {
+  S.pests.forEach(p => {
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath(); ctx.ellipse(p.x, p.y + 6, 9, 3, 0, 0, 7); ctx.fill();
+    if (p.type === 'ulat') {
+      // Ulat: ruas-ruas hijau bergelombang.
+      for (let i = 0; i < 4; i++) {
+        const wx = p.x - i * 6 + Math.sin(p.wig + i) * 1.4;
+        ctx.fillStyle = i % 2 ? '#8bc34a' : '#7ab648';
+        ctx.beginPath(); ctx.arc(wx, p.y - Math.abs(Math.sin(p.wig + i * 0.8)) * 2, 4.6 - i * 0.4, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = '#333';
+      ctx.beginPath(); ctx.arc(p.x + 2, p.y - 2, 1.1, 0, 7); ctx.fill();
+    } else {
+      // Belalang: badan lonjong + sayap + kaki panjang.
+      ctx.fillStyle = '#a9c46a';
+      ctx.beginPath(); ctx.ellipse(p.x, p.y, 10, 4.6, -0.25, 0, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath(); ctx.ellipse(p.x - 1, p.y - 4, 8, 3, -0.5, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#7a9a4e'; ctx.lineWidth = 1.8;
+      ctx.beginPath(); ctx.moveTo(p.x - 4, p.y + 3); ctx.lineTo(p.x - 10, p.y + 9); ctx.lineTo(p.x - 5, p.y + 10); ctx.stroke();
+      ctx.fillStyle = '#333';
+      ctx.beginPath(); ctx.arc(p.x + 7, p.y - 2, 1.3, 0, 7); ctx.fill();
+    }
+    if (p.eatT > 0.2) { // indikator sedang makan
+      ctx.fillStyle = PAL.merah;
+      ctx.beginPath(); ctx.arc(p.x, p.y - 14, 5, 0, 7); ctx.fill();
+      text('!', p.x, p.y - 14, 8, '#fff', 'center', true);
+    }
+  });
+}
+
+function drawGreenhouse() {
+  if (!S.upgrades.rumahkaca) return;
+  const o = gridOrigin();
+  ctx.fillStyle = 'rgba(190,230,240,0.16)';
+  rr(o.x - 22, o.y - 30, o.w + 44, o.w + 44, 26); ctx.fill();
+  ctx.strokeStyle = 'rgba(220,245,250,0.75)'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.strokeStyle = 'rgba(220,245,250,0.4)'; ctx.lineWidth = 1.5;
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(o.x - 22 + i * (o.w + 44) / 4, o.y - 30);
+    ctx.lineTo(o.x - 22 + i * (o.w + 44) / 4, o.y + o.w + 14);
+    ctx.stroke();
+  }
+  text('RUMAH KACA', CONFIG.GARDEN_CX, o.y - 18, 12, 'rgba(60,90,100,0.85)', 'center', true);
+}
+function drawSprinklers() {
+  if (!S.upgrades.penyiram) return;
+  const o = gridOrigin();
+  [[o.x - 6, o.y - 6], [o.x + o.w + 6, o.y - 6], [o.x - 6, o.y + o.w + 6], [o.x + o.w + 6, o.y + o.w + 6]].forEach(pt => {
+    ctx.fillStyle = '#5d84a6'; ctx.fillRect(pt[0] - 2, pt[1] - 8, 4, 10);
+    ctx.fillStyle = '#7fa8c9'; ctx.beginPath(); ctx.arc(pt[0], pt[1] - 9, 3.4, 0, 7); ctx.fill();
+  });
+}
+function drawParticles(dt) {
+  S.particles = S.particles.filter(p => {
+    p.t += dt;
+    if (p.t >= p.life) return false;
+    p.vy += (p.grav || 160) * dt;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    ctx.globalAlpha = 1 - p.t / p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill();
+    ctx.globalAlpha = 1;
+    return true;
+  });
+}
+function drawSkyOverlay() {
+  const t = S.dayTime;
+  let color = null;
+  if (t < 0.12) color = 'rgba(255,180,90,0.13)';        // pagi hangat
+  else if (t > 0.62 && t < 0.8) color = 'rgba(255,140,60,0.16)'; // sore oranye
+  else if (t >= 0.8) color = 'rgba(20,30,70,0.34)';     // malam
+  if (color) { ctx.fillStyle = color; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H); }
+  if (t >= 0.8) { // kunang-kunang malam
+    if (!S.fireflies.length) for (let i = 0; i < 14; i++) S.fireflies.push({ x: rand(0, 1280), y: rand(120, 620), p: rand(0, 6) });
+    S.fireflies.forEach(f => {
+      f.x += Math.sin(S.time + f.p) * 0.4; f.y += Math.cos(S.time * 0.7 + f.p) * 0.3;
+      ctx.globalAlpha = 0.4 + 0.4 * Math.sin(S.time * 2 + f.p);
+      ctx.fillStyle = '#ffe98a';
+      ctx.beginPath(); ctx.arc(f.x, f.y, 2.2, 0, 7); ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+  }
+  // Hujan visual.
+  ctx.strokeStyle = 'rgba(170,210,240,0.65)'; ctx.lineWidth = 1.6;
+  S.rainDrops.forEach(d => { ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - 3, d.y + 11); ctx.stroke(); });
+}
+
+/* ============================ HUD & PANEL ============================ */
+function panel(x, y, w, h) {
+  ctx.fillStyle = PAL.panel; rr(x, y, w, h, 10); ctx.fill();
+  ctx.strokeStyle = PAL.panelGaris; ctx.lineWidth = 2; ctx.stroke();
+}
+function coinIcon(x, y, r) {
+  ctx.fillStyle = PAL.emas; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#c9922e'; ctx.lineWidth = 1.6; ctx.stroke();
+  text('K', x, y, r * 1.15, '#8a6d1f', 'center', true);
+}
+function drawWeatherIcon(x, y) {
+  ctx.save(); ctx.translate(x, y);
+  if (S.weather === 'cerah' || S.weather === 'kemarau') {
+    ctx.fillStyle = '#ffd23e';
+    ctx.beginPath(); ctx.arc(0, 0, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#f2b63d'; ctx.lineWidth = 2;
+    for (let i = 0; i < 8; i++) {
+      const a = i / 8 * Math.PI * 2;
+      ctx.beginPath(); ctx.moveTo(Math.cos(a) * 9, Math.sin(a) * 9); ctx.lineTo(Math.cos(a) * 12.5, Math.sin(a) * 12.5); ctx.stroke();
+    }
+    if (S.weather === 'kemarau') { // gelombang panas
+      ctx.strokeStyle = '#e67e22'; ctx.lineWidth = 1.8;
+      [-4, 0, 4].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, 12); ctx.quadraticCurveTo(dx - 2, 15, dx, 18); ctx.stroke(); });
+    }
+  } else {
+    ctx.fillStyle = S.weather === 'badai' ? '#7d8aa0' : '#aebfd0';
+    ctx.beginPath(); ctx.arc(-5, 1, 6.5, 0, 7); ctx.arc(3, -2, 8, 0, 7); ctx.arc(9, 2, 5.5, 0, 7); ctx.fill();
+    if (S.weather === 'hujan') {
+      ctx.strokeStyle = PAL.biruAir; ctx.lineWidth = 2;
+      [-6, 0, 6].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, 8); ctx.lineTo(dx - 2, 14); ctx.stroke(); });
+    } else { // badai: petir
+      ctx.fillStyle = '#ffd23e';
+      ctx.beginPath(); ctx.moveTo(1, 6); ctx.lineTo(-3, 14); ctx.lineTo(0.5, 14); ctx.lineTo(-2, 20); ctx.lineTo(4, 11); ctx.lineTo(1, 11); ctx.closePath(); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+function drawTopLeft() {
+  panel(10, 10, 292, 66);
+  coinIcon(32, 32, 11);
+  text(String(S.coins), 50, 32, 21, PAL.teks, 'left', true);
+  text('koin', 50 + ctx.measureText(String(S.coins)).width + 34, 33, 12, '#8a7a5c', 'left');
+  text('Level ' + S.level, 22, 60, 14, PAL.teks, 'left', true);
+  // Bar XP.
+  const bx = 92, bw = 196;
+  ctx.fillStyle = '#e6d9b8'; rr(bx, 53, bw, 13, 6); ctx.fill();
+  ctx.fillStyle = '#7ab648'; rr(bx, 53, bw * clamp(S.xp / xpNeed(S.level), 0, 1), 13, 6); ctx.fill();
+  text(S.xp + '/' + xpNeed(S.level), bx + bw / 2, 60, 10.5, PAL.teks, 'center', true);
+}
+function drawCalendar() {
+  // Kalender musim permanen: musim sekarang, hari 1-7, strip 4 musim.
+  panel(884, 10, 386, 88);
+  text('Musim ' + season().nama + ' — Hari ' + S.day + ' dari ' + CONFIG.DAYS_PER_SEASON, 896, 28, 16, PAL.teks, 'left', true, 'Georgia, serif');
+  // Strip 4 musim, aktif disorot.
+  SEASONS.forEach((s, i) => {
+    const x = 896 + i * 92, active = i === S.seasonIdx;
+    ctx.fillStyle = active ? '#7ab648' : '#efe3c2';
+    rr(x, 42, 86, 24, 6); ctx.fill();
+    if (active) { ctx.strokeStyle = '#4e7a2e'; ctx.lineWidth = 2; ctx.stroke(); }
+    text(s.nama, x + 43, 54, 13, active ? '#fff' : '#8a7a5c', 'center', active);
+  });
+  // Jam: ikon matahari/bulan + bar kemajuan hari + cuaca.
+  const night = S.dayTime >= 0.8;
+  ctx.fillStyle = night ? '#cdd8f2' : '#ffd23e';
+  ctx.beginPath(); ctx.arc(908, 82, 7, 0, 7); ctx.fill();
+  if (night) { ctx.fillStyle = PAL.panel; ctx.beginPath(); ctx.arc(911, 79, 6, 0, 7); ctx.fill(); }
+  ctx.fillStyle = '#e6d9b8'; rr(922, 76, 170, 11, 5); ctx.fill();
+  ctx.fillStyle = '#f2a65a'; rr(922, 76, 170 * S.dayTime, 11, 5); ctx.fill();
+  text(timeLabel(), 1100, 82, 13, PAL.teks, 'left', true);
+  drawWeatherIcon(1178, 78);
+  text(weatherName(), 1196, 82, 13, PAL.teks, 'left', true);
+  if (S.weather === 'badai' && !stormActive()) text('Badai sebentar lagi!', 896, 110, 12, PAL.merah, 'left', true);
+}
+function drawQuests() {
+  if (!S.quests.length) return;
+  const x = 1052, y = 110, w = 218, h = 34 + S.quests.length * 30; // 12px di bawah panel kalender
+  panel(x, y, w, h);
+  text('Quest Harian', x + 12, y + 17, 14, PAL.teks, 'left', true);
+  S.quests.forEach((q, i) => {
+    const yy = y + 44 + i * 30;
+    text(q.done ? '✓' : '•', x + 14, yy, 13, q.done ? '#4e9b47' : PAL.teks, 'left', true);
+    text(q.label, x + 30, yy - 6, 11.5, q.done ? '#8a7a5c' : PAL.teks, 'left');
+    text(Math.min(q.progress, q.target) + '/' + q.target + '  +' + q.reward + 'K', x + 30, yy + 8, 10.5, '#8a7a5c', 'left');
+  });
+}
+function seedIcon(def, x, y, s) {
+  // Ikon bibit: kantong bibit berwarna khas tanaman.
+  ctx.fillStyle = '#e8dcc0'; rr(x - s / 2, y - s / 2, s, s, 5); ctx.fill();
+  ctx.fillStyle = def.warna; rr(x - s / 2, y - s / 2, s, s * 0.34, 5); ctx.fill();
+  ctx.fillStyle = def.warna;
+  ctx.beginPath(); ctx.arc(x, y + s * 0.14, s * 0.2, 0, 7); ctx.fill();
+  ctx.fillStyle = '#4e9b47';
+  ctx.beginPath(); ctx.ellipse(x - s * 0.1, y - s * 0.02, s * 0.12, s * 0.07, -0.6, 0, 7); ctx.fill();
+}
+function drawHarvestIcon(def, x, y, s) {
+  // Ikon hasil panen: bentuk khas tiap tanaman, digambar di kotak s x s.
+  ctx.save();
+  ctx.translate(x, y);
+  const u = s / 24; // skala dasar 24px
+  ctx.scale(u, u);
+  switch (def.id) {
+    case 'wortel': // kerucut oranye + daun hijau
+      ctx.fillStyle = '#4e9b47';
+      ctx.beginPath(); ctx.ellipse(-3, -8, 3.4, 1.8, -0.7, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(3, -8, 3.4, 1.8, 0.7, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f08c2e';
+      ctx.beginPath(); ctx.moveTo(-5.5, -5); ctx.lineTo(5.5, -5); ctx.lineTo(0, 10); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(160,90,20,0.55)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(-3.4, -1); ctx.lineTo(3.4, -1); ctx.moveTo(-2.2, 3.5); ctx.lineTo(2.2, 3.5); ctx.stroke();
+      break;
+    case 'tomat': // bulat merah + kelopak hijau
+      ctx.fillStyle = '#e64533';
+      ctx.beginPath(); ctx.arc(0, 1, 8, 0, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.arc(-3, -2, 2.6, 0, 7); ctx.fill();
+      ctx.fillStyle = '#4e9b47';
+      ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(2, -5.5); ctx.lineTo(6, -6.5); ctx.lineTo(3, -3.5); ctx.lineTo(-3, -3.5); ctx.lineTo(-6, -6.5); ctx.lineTo(-2, -5.5); ctx.closePath(); ctx.fill();
+      break;
+    case 'cabai': // memanjang melengkung merah + tangkai
+      ctx.strokeStyle = '#d92b2b'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-6, -6); ctx.quadraticCurveTo(4, -2, 6, 8); ctx.stroke();
+      ctx.strokeStyle = '#4e9b47'; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(-8, -9.5); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(-4, -4.5); ctx.quadraticCurveTo(3, -1, 4.5, 5); ctx.stroke();
+      break;
+    case 'jagung': // tongkol kuning berbiji + kulit hijau
+      ctx.fillStyle = '#6fa84e';
+      ctx.beginPath(); ctx.ellipse(-5, 4, 3.4, 7, 0.35, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(5, 4, 3.4, 7, -0.35, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f5c542'; rr(-4.5, -10, 9, 19, 4); ctx.fill();
+      ctx.fillStyle = 'rgba(200,150,30,0.6)';
+      for (let ry = -7; ry <= 7; ry += 3.5) for (let rx = -2.6; rx <= 2.6; rx += 2.6) { ctx.beginPath(); ctx.arc(rx, ry, 0.95, 0, 7); ctx.fill(); }
+      break;
+    case 'stroberi': // merah bertitik + daun atas
+      ctx.fillStyle = '#e84a6f';
+      ctx.beginPath(); ctx.moveTo(0, 10); ctx.bezierCurveTo(-8, 2, -7.5, -6, 0, -5.5); ctx.bezierCurveTo(7.5, -6, 8, 2, 0, 10); ctx.fill();
+      ctx.fillStyle = '#ffe3ec';
+      [[-3.5,-1],[0,1.5],[3.5,-1],[-2,4.5],[2,4.5],[0,-3]].forEach(pt => { ctx.beginPath(); ctx.arc(pt[0], pt[1], 0.9, 0, 7); ctx.fill(); });
+      ctx.fillStyle = '#4e9b47';
+      ctx.beginPath(); ctx.ellipse(-3.5, -6, 3.6, 1.8, -0.5, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(3.5, -6, 3.6, 1.8, 0.5, 0, 7); ctx.fill();
+      break;
+    case 'labu': // oranye bergerigi + tangkai
+      ctx.fillStyle = '#ef7d1a';
+      ctx.beginPath(); ctx.ellipse(0, 1, 9, 7.5, 0, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(170,85,10,0.6)'; ctx.lineWidth = 1.4;
+      [-5.5, 0, 5.5].forEach(rx => { ctx.beginPath(); ctx.ellipse(rx * 0.55, 1, Math.abs(rx) * 0.62 + 1.6, 7.2, 0, 0, 7); ctx.stroke(); });
+      ctx.strokeStyle = '#6b8f3e'; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.moveTo(0, -6); ctx.quadraticCurveTo(1, -9, 3.5, -9.5); ctx.stroke();
+      break;
+    case 'bunga': // kelopak kuning + tengah cokelat
+      ctx.fillStyle = '#ffd23e';
+      for (let i = 0; i < 8; i++) {
+        const a = i * Math.PI / 4;
+        ctx.beginPath(); ctx.ellipse(Math.cos(a) * 6.4, Math.sin(a) * 6.4, 3.6, 2.2, a, 0, 7); ctx.fill();
+      }
+      ctx.fillStyle = '#7a4a21';
+      ctx.beginPath(); ctx.arc(0, 0, 4.6, 0, 7); ctx.fill();
+      ctx.fillStyle = '#5d3715';
+      [[-1.8,-1],[1.6,-1.4],[0,1.8],[-2,1.6],[2,1.2]].forEach(pt => { ctx.beginPath(); ctx.arc(pt[0], pt[1], 0.8, 0, 7); ctx.fill(); });
+      break;
+    case 'anggur': // kelompok bulatan ungu + daun
+      ctx.fillStyle = '#4e9b47';
+      ctx.beginPath(); ctx.ellipse(3, -8, 4.4, 2.2, 0.5, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#6b8f3e'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(0, -5); ctx.stroke();
+      ctx.fillStyle = '#8e5bb5';
+      [[-4.5,-2],[4.5,-2],[0,-3.5],[-2.6,2.5],[2.6,2.5],[0,6.5]].forEach(pt => { ctx.beginPath(); ctx.arc(pt[0], pt[1], 3.4, 0, 7); ctx.fill(); });
+      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.beginPath(); ctx.arc(-1.2, -4.6, 1.1, 0, 7); ctx.fill();
+      break;
+  }
+  ctx.restore();
+}
+function drawHotbar() {
+  // Hotbar permanen: chip penyiram + bibit (terpilih) + pupuk + hasil panen.
+  // Lebar konten dihitung lalu dipusatkan agar padding kiri-kanan sama
+  // dan semua slot muat di dalam panel.
+  const y = 636, h = 76, px = 196, pw = 888;
+  panel(px, y, pw, h);
+  const CHIP = 56, SEED = 46, SEED_PITCH = 51, FERT = 46, HARV = 36, HARV_PITCH = 40;
+  const totalW = CHIP + 12 + (8 * SEED + 7 * (SEED_PITCH - SEED)) + 10 + FERT + 14 + (8 * HARV + 7 * (HARV_PITCH - HARV));
+  let x = px + (pw - totalW) / 2;
+  // Chip penyiram (alat selalu di tangan).
+  ctx.fillStyle = '#eef3e6'; rr(x, y + 10, CHIP, 56, 8); ctx.fill();
+  ctx.strokeStyle = '#9db98a'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = '#7fa8c9'; rr(x + 16, y + 30, 24, 18, 4); ctx.fill();
+  ctx.strokeStyle = '#6b93b5'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x + 39, y + 34); ctx.lineTo(x + 48, y + 28); ctx.stroke();
+  ctx.strokeStyle = '#5d84a6'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x + 28, y + 30, 7, Math.PI, 0); ctx.stroke();
+  text('Siram', x + CHIP / 2, y + 58, 10, PAL.teks, 'center', true);
+  x += CHIP + 12;
+  // Bibit.
+  text('BIBIT', x, y + 12, 10, '#8a7a5c', 'left', true);
+  CROPS.forEach((def, i) => {
+    const sx = x + i * SEED_PITCH, locked = S.level < def.level;
+    const sel = i === S.selected;
+    ctx.fillStyle = sel ? '#ffe9a8' : '#f7efdb';
+    rr(sx, y + 18, SEED, SEED, 7); ctx.fill();
+    ctx.strokeStyle = sel ? PAL.emas : '#d8c69a'; ctx.lineWidth = sel ? 3 : 1.6; ctx.stroke();
+    if (locked) {
+      text('Lv' + def.level, sx + SEED / 2, y + 36, 12, '#9a8a6a', 'center', true);
+      text(def.nama.split(' ')[0], sx + SEED / 2, y + 52, 9, '#9a8a6a', 'center');
+    } else {
+      seedIcon(def, sx + SEED / 2, y + 38, 28);
+      text(String(S.seeds[def.id]), sx + SEED - 5, y + 59, 12, PAL.teks, 'right', true);
+      text(String(i + 1), sx + 5, y + 25, 9.5, '#9a8a6a', 'left', true);
+    }
+  });
+  x += 8 * SEED + 7 * (SEED_PITCH - SEED) + 10;
+  // Pupuk.
+  ctx.fillStyle = '#f7efdb'; rr(x, y + 18, FERT, FERT, 7); ctx.fill();
+  ctx.strokeStyle = '#d8c69a'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = '#c9a13d'; rr(x + 12, y + 30, 22, 22, 4); ctx.fill();
+  text('Pupuk', x + FERT / 2, y + 24, 9, '#8a7a5c', 'center', true);
+  text(String(S.fertilizer), x + FERT - 5, y + 59, 12, PAL.teks, 'right', true);
+  x += FERT + 14;
+  // Hasil panen.
+  text('PANEN', x, y + 12, 10, '#8a7a5c', 'left', true);
+  CROPS.forEach((def, i) => {
+    const hx = x + i * HARV_PITCH;
+    ctx.fillStyle = '#f2ead2'; rr(hx, y + 20, HARV, HARV, 6); ctx.fill();
+    ctx.strokeStyle = '#d8c69a'; ctx.lineWidth = 1.2; ctx.stroke();
+    drawHarvestIcon(def, hx + HARV / 2, y + 36, 26);
+    text(String(S.harvest[def.id]), hx + HARV - 4, y + 52, 11, PAL.teks, 'right', true);
+  });
+}
+function drawCornerButtons() {
+  // Tombol mute & reset (kiri bawah) + hint F9 (kanan bawah).
+  const mk = (x, y, w, label, action) => {
+    ctx.fillStyle = PAL.panel; rr(x, y, w, 26, 7); ctx.fill();
+    ctx.strokeStyle = PAL.panelGaris; ctx.lineWidth = 1.6; ctx.stroke();
+    text(label, x + w / 2, y + 13, 12, PAL.teks, 'center', true);
+    S.uiButtons.push({ x, y, w, h: 26, action });
+  };
+  mk(10, 682, 96, S.muted ? '🔇 Suara' : '🔊 Suara', () => { S.muted = !S.muted; AudioSys.setRain(false); saveGame(); });
+  mk(112, 682, 84, S.resetArm > 0 ? 'Yakin?' : '↺ Reset', () => {
+    if (S.resetArm > 0) { resetGame(); } else { S.resetArm = 3; notify('Klik Reset sekali lagi untuk memulai ulang.'); }
+  });
+  text('F9: mode demo', CONFIG.W - 12, 695, 12, 'rgba(253,246,227,0.9)', 'right', true);
+  text('H: bantuan • B: toko • E: aksi', CONFIG.W - 12, 676, 11, 'rgba(253,246,227,0.75)', 'right');
+}
+function drawNotesAndFloats(dt) {
+  S.notes = S.notes.filter(n => (n.t -= dt) > 0);
+  S.notes.forEach((n, i) => {
+    const w = ctx.measureText(n.text).width + 36;
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    const tw = ctx.measureText(n.text).width + 36;
+    ctx.globalAlpha = clamp(n.t, 0, 1);
+    ctx.fillStyle = 'rgba(61,43,26,0.85)';
+    rr(CONFIG.W / 2 - tw / 2, 104 + i * 34, tw, 28, 8); ctx.fill();
+    text(n.text, CONFIG.W / 2, 118 + i * 34, 15, '#fdf6e3', 'center', true);
+    ctx.globalAlpha = 1;
+  });
+  S.floats = S.floats.filter(f => (f.t -= dt) > 0);
+  S.floats.forEach(f => {
+    f.y -= 26 * dt;
+    ctx.globalAlpha = clamp(f.t, 0, 1);
+    text(f.text, f.x, f.y, 15, f.color, 'center', true);
+    ctx.globalAlpha = 1;
+  });
+}
+function drawShop() {
+  ctx.fillStyle = 'rgba(30,40,28,0.55)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+  const x = 230, y = 84, w = 820, h = 552;
+  panel(x, y, w, h);
+  text('TOKO BIBIT & PERALATAN', x + w / 2, y + 30, 22, PAL.teks, 'center', true, 'Georgia, serif');
+  coinIcon(x + 36, y + 30, 10);
+  text(String(S.coins), x + 54, y + 30, 17, PAL.teks, 'left', true);
+  text('Harga bibit berubah tiap hari (±30%)', x + w / 2, y + 56, 12.5, '#8a7a5c', 'center');
+  // Kolom bibit.
+  text('Bibit', x + 24, y + 84, 15, PAL.teks, 'left', true);
+  CROPS.forEach((def, i) => {
+    const ry = y + 98 + i * 46, locked = S.level < def.level;
+    const price = S.shopPrices[def.id] || def.bibit;
+    ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
+    rr(x + 18, ry, 400, 42, 7); ctx.fill();
+    seedIcon(def, x + 42, ry + 21, 28);
+    text(def.nama, x + 64, ry + 13, 14, locked ? '#9a8a6a' : PAL.teks, 'left', true);
+    text(def.tumbuh + ' hari • jual ' + sellPriceOf(def) + (def.musim === season().nama ? ' ★+25%' : ''), x + 64, ry + 29, 10.5, '#8a7a5c', 'left');
+    text('punya ' + S.seeds[def.id], x + 240, ry + 21, 12, PAL.teks, 'left');
+    if (locked) {
+      text('Level ' + def.level, x + 330, ry + 21, 13, '#9a8a6a', 'left', true);
+    } else {
+      const trend = S.shopTrend[def.id] || 0;
+      text(price + 'K', x + 306, ry + 21, 14, PAL.teks, 'left', true);
+      if (trend) text(trend > 0 ? '▲' : '▼', x + 300, ry + 21, 11, trend > 0 ? PAL.merah : '#4e9b47', 'right', true);
+      const bx = x + 348, by = ry + 7;
+      ctx.fillStyle = S.coins >= price ? '#7ab648' : '#c9c2ae';
+      rr(bx, by, 60, 28, 6); ctx.fill();
+      text('Beli', bx + 30, by + 14, 13, '#fff', 'center', true);
+      S.uiButtons.push({ x: bx, y: by, w: 60, h: 28, action: () => buySeed(def) });
+    }
+  });
+  // Kolom upgrade.
+  text('Upgrade & Peralatan', x + 442, y + 84, 15, PAL.teks, 'left', true);
+  UPGRADES.forEach((u, i) => {
+    const ry = y + 98 + i * 62, locked = S.level < u.level, owned = u.sekali && upgradeOwned(u.id);
+    ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
+    rr(x + 436, ry, 366, 56, 7); ctx.fill();
+    text(u.nama + (u.id === 'pupuk' ? ' (punya ' + S.fertilizer + ')' : ''), x + 448, ry + 15, 13.5, locked ? '#9a8a6a' : PAL.teks, 'left', true);
+    text(u.ket, x + 448, ry + 34, 10.5, '#8a7a5c', 'left');
+    if (owned) text('Dimiliki ✓', x + 700, ry + 28, 13, '#4e9b47', 'left', true);
+    else if (locked) text('Level ' + u.level, x + 700, ry + 28, 13, '#9a8a6a', 'left', true);
+    else {
+      const bx = x + 716, by = ry + 14;
+      ctx.fillStyle = S.coins >= u.harga ? '#7ab648' : '#c9c2ae';
+      rr(bx, by, 76, 28, 6); ctx.fill();
+      text(u.harga + 'K', bx + 38, by + 14, 13, '#fff', 'center', true);
+      S.uiButtons.push({ x: bx, y: by, w: 76, h: 28, action: () => buyUpgrade(u) });
+    }
+  });
+  text('Target: Level 10 + Rumah Kaca → kemenangan, lalu endless!', x + w / 2, y + h - 40, 13, '#8a7a5c', 'center');
+  const cx = x + w - 52, cy = y + 12;
+  ctx.fillStyle = PAL.merah; rr(cx, cy, 36, 30, 7); ctx.fill();
+  text('✕', cx + 18, cy + 15, 15, '#fff', 'center', true);
+  S.uiButtons.push({ x: cx, y: cy, w: 36, h: 30, action: () => { S.shopOpen = false; } });
+  text('Tekan B / Esc untuk tutup', x + w / 2, y + h - 18, 11.5, '#8a7a5c', 'center');
+}
+function drawHelp() {
+  ctx.fillStyle = 'rgba(30,40,28,0.55)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+  const x = 320, y = 140, w = 640, h = 440;
+  panel(x, y, w, h);
+  text('KEBUN KITA', x + w / 2, y + 44, 34, PAL.teks, 'center', true, 'Georgia, serif');
+  text('Tanam • Siram • Panen • Jual • Kembangkan kebunmu!', x + w / 2, y + 78, 15, '#8a7a5c', 'center');
+  const lines = [
+    ['WASD / Panah', 'bergerak'],
+    ['Klik bedeng', 'jalan ke sana lalu beraksi'],
+    ['E', 'aksi: tanam / siram / panen / usir hama / jual'],
+    ['1–8 / roda mouse', 'pilih bibit di hotbar'],
+    ['B', 'buka toko bibit & upgrade'],
+    ['H', 'bantuan ini'],
+    ['M', 'suara nyala/mati'],
+    ['F9', 'mode demo (untuk screenshot)'],
+    ['Esc', 'tutup panel'],
+  ];
+  lines.forEach((l, i) => {
+    text(l[0], x + 70, y + 122 + i * 30, 15, PAL.teks, 'left', true);
+    text(l[1], x + 250, y + 122 + i * 30, 15, PAL.teks, 'left');
+  });
+  text('Klik / tekan tombol apa saja untuk mulai bermain', x + w / 2, y + h - 28, 14, '#4e7a2e', 'center', true);
+}
+function drawVictory() {
+  ctx.fillStyle = 'rgba(30,40,28,0.6)'; ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
+  const x = 360, y = 210, w = 560, h = 300;
+  panel(x, y, w, h);
+  text('🏆 SELAMAT!', x + w / 2, y + 58, 32, PAL.teks, 'center', true, 'Georgia, serif');
+  text('Kebunmu mencapai Level 10 dan Rumah Kaca berdiri megah!', x + w / 2, y + 104, 16, PAL.teks, 'center');
+  text('Total panen: ' + S.totalHarvests + ' • Koin: ' + S.coins, x + w / 2, y + 140, 15, '#8a7a5c', 'center');
+  text('Mode endless terbuka — terus berkebun sepuasnya!', x + w / 2, y + 172, 15, '#4e7a2e', 'center', true);
+  ctx.fillStyle = '#7ab648'; rr(x + w / 2 - 120, y + 210, 240, 44, 9); ctx.fill();
+  text('Lanjut Bermain', x + w / 2, y + 232, 17, '#fff', 'center', true);
+  S.uiButtons.push({ x: x + w / 2 - 120, y: y + 210, w: 240, h: 44, action: () => { S.victory = false; } });
+}
+
+function render(dt) {
+  S.uiButtons = [];
+  drawBackground();
+  drawSellBox();
+  drawSprinklers();
+  forEachPlot((p, r, c) => drawPlot(p, r, c));
+  drawGreenhouse();
+  drawPests();
+  drawFarmer();
+  drawParticles(dt);
+  drawSkyOverlay();
+  // HUD selalu terlihat (4 elemen wajib lomba).
+  drawTopLeft();
+  drawCalendar();
+  drawQuests();
+  drawHotbar();
+  drawCornerButtons();
+  drawNotesAndFloats(dt);
+  if (S.shopOpen) drawShop();
+  if (S.helpOpen) drawHelp();
+  if (S.victory) drawVictory();
+}
+
+/* ============================== GAME LOOP ============================== */
+function update(dt) {
+  S.time += dt;
+  if (S.resetArm > 0) S.resetArm -= dt;
+  if (!S.shopOpen && !S.helpOpen && !S.victory) {
+    updateTime(dt);
+    updateWeather(dt);
+    updateCrops(dt);
+    updatePests(dt);
+    updatePlayer(dt);
+    AudioSys.music(dt);
+  }
+  S.saveTimer += dt;
+  if (S.saveTimer >= CONFIG.AUTOSAVE_EVERY) { S.saveTimer = 0; saveGame(); }
+}
+let lastTs = 0;
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000 || 0.016);
+  lastTs = ts;
+  update(dt);
+  render(dt);
+  requestAnimationFrame(loop);
+}
+
+/* ============================== INISIALISASI =========================== */
+S = newGame();
+if (!loadGame()) { rollShopPrices(); makeQuests(); }
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
