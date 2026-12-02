@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, rumah kaca, level 10 + mode endless</title>
+<title>KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, dapur olahan 5 resep, sarang lebah + madu, rumah kaca, level 10 + mode endless</title>
 <link rel="icon" href="data:,">
 <style>
   /* ===== TATA LETAK HALAMAN ===== */
@@ -36,67 +36,46 @@
 <script>
 'use strict';
 /* =====================================================================
-   KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, rumah kaca, level 10 + mode endless
+   KEBUN KITA — 8 tanaman, 4 musim, 4 cuaca, hama, 3 tingkat penyiram, panen bintang 1-3, pesanan pasar, dapur olahan 5 resep, sarang lebah + madu, rumah kaca, level 10 + mode endless
    Game berkebun top-down 2D (satu file, offline, Canvas 2D).
    Semua grafis digambar lewat kode; semua suara disintesis WebAudio.
    Nol request jaringan, tanpa library / aset eksternal.
 
-   DAFTAR ISI (bagian & sistem dalam file ini):
-     1. CONFIG / DATA ......... konstanta balance, tabel tanaman (CROPS),
-                                musim (SEASONS), upgrade toko (UPGRADES),
-                                kualitas panen (QUALITY), tingkat penyiram
-                                (CAN_TIERS), pesanan pasar (ORDER),
-                                pencapaian (ACHIEVEMENTS), palet warna (PAL)
-     2. STATE ................. state permainan (S), newGame(), grid bedeng
-     3. UTILITAS .............. clamp/lerp/rand, geometri grid, inventaris,
-                                notifikasi toast (anti-tumpuk)
-     4. AUDIO ................. AudioSys: efek, bunyi kentongan notifikasi,
-                                musik ambient ala gamelan (WebAudio)
-     5. SISTEM: WAKTU & MUSIM . siklus hari 120 dtk, 4 musim x 7 hari
-     6. SISTEM: CUACA ......... cerah / hujan / kemarau / badai (+peringatan),
-                                ramalan cuaca besok di HUD (konsisten)
-     7. SISTEM: TANAMAN ....... pertumbuhan, kelembapan, perawatan air
-                                (menentukan kualitas 1-3 bintang), penyiram
-                                otomatis
-     8. SISTEM: HAMA .......... ulat & belalang menyerang, diusir pemain
-     9. SISTEM: EKONOMI & TOKO  harga bibit harian, beli bibit/upgrade
-                                (termasuk penyiram Kayu/Tembaga/Emas), jual
-                                hasil per kualitas, XP & level, kemenangan
-    10. SISTEM: QUEST ......... quest harian berhadiah koin
-    11. SISTEM: PESANAN PASAR . pedagang meminta jenis + jumlah + bintang
-                                dengan bonus koin besar, ganti tiap hari,
-                                dipenuhi dengan E di dekat kotak jual
-    12. SISTEM: HEWAN ......... kucing kebun mengejar hama (tidak
-                                mengganggu gameplay)
-    13. SISTEM: PENCAPAIAN & TUTORIAL  toast pencapaian, tutorial 3 langkah
-                                yang bisa dilewati
-    14. SAVE / LOAD ........... auto-save localStorage berversi (v3),
-                                migrasi aman dari save lama (v1/v2),
-                                save rusak -> reset aman ke game baru
-    15. AKSI PEMAIN ........... tanam / siram (area per tingkat penyiram) /
-                                panen (bintang) / usir hama / jual & penuhi
-                                pesanan, gerak
-    16. MODE DEMO ............. F9 siang penuh, F8 akhir permainan,
-                                F7 malam hujan + hama, F6 layar kemenangan
-                                (untuk screenshot); state selalu direset
-                                dulu sebelum diisi
-    17. INPUT ................. keyboard + mouse (klik, hover, roda mouse)
-    18. RENDER ................ latar & dekorasi nusantara (lumbung),
-                                bedeng & tanaman 3 tahap, petani bertopi
-                                caping + penyiram per tingkat, hama, kucing,
-                                rumah kaca, partikel, daun gugur, lentera &
-                                kunang-kunang malam, overlay langit, jalan
-                                setapak antar blok, orang-orangan sawah, HUD
-                                (koin/level, ramalan cuaca, kalender musim,
-                                quest, pesanan pasar, hotbar bibit + panen
-                                berbintang),
-                                tooltip petak, daftar jual, toko, bantuan,
-                                tutorial, kemenangan
-    19. GAME LOOP ............. requestAnimationFrame + delta time
-    20. INISIALISASI .......... muat save / mulai baru, jalankan loop
+   DAFTAR ISI:
+     1. CONFIG/DATA: balance, CROPS, RECIPES, SEASONS, UPGRADES, QUALITY,
+        CAN_TIERS, ORDER, KITCHEN_CFG, BEE_CFG, ACHIEVEMENTS, PAL
+     2. STATE: S, newGame(), grid bedeng
+     3. UTILITAS: clamp/lerp/rand, geometri grid, inventaris, toast
+     4. AUDIO: AudioSys (efek, kentongan, musik gamelan WebAudio)
+     5. WAKTU & MUSIM: hari 120 dtk, 4 musim x 7 hari
+     6. CUACA: cerah/hujan/kemarau/badai + ramalan besok di HUD
+     7. TANAMAN: tumbuh, kelembapan, kualitas 1-3 bintang, penyiram otomatis
+     8. HAMA: ulat & belalang, diusir pemain
+     9. EKONOMI & TOKO: harga harian, beli bibit/upgrade, jual per kualitas,
+        XP & level, kemenangan
+    10. QUEST: quest harian berhadiah koin (termasuk quest dapur)
+    11. PESANAN PASAR: pedagang minta jenis+jumlah+bintang, bonus besar;
+        kadang minta OLAHAN (bonus lebih besar)
+    11b. DAPUR OLAHAN: dapur dekat JUAL (Lv4): 3 panen -> 1 olahan ~3x,
+        masak 20 dtk maks 2 batch, panel resep, panel OLAHAN di HUD
+    11c. SARANG LEBAH: sarang di tepi kebun (Lv5): lebah menyerbuki petak
+        radius 2 (bintang lebih tinggi), madu diambil E, dijual / bahan
+        Selai Madu, tampil di panel OLAHAN
+    12. HEWAN: kucing mengejar hama
+    13. PENCAPAIAN & TUTORIAL: toast pencapaian, tutorial 3 langkah
+    14. SAVE/LOAD: localStorage v5, migrasi aman v1-v4, save rusak -> reset
+    15. AKSI PEMAIN: tanam/siram/panen/usir hama/jual/pesanan/masak/madu, gerak
+    16. MODE DEMO: F9 siang, F8 akhir, F7 malam+hama, F6 kemenangan
+    17. INPUT: keyboard + mouse
+    18. RENDER: latar nusantara, bedeng & tanaman 3 tahap, petani caping,
+        hama, kucing, rumah kaca, dapur (tungku/cerobong/progres), sarang
+        lebah + lebah, partikel, lentera malam, HUD (koin, ramalan,
+        kalender, quest, pesanan, OLAHAN, hotbar), tooltip, toko, bantuan
+    19. GAME LOOP: requestAnimationFrame + delta time
+    20. INISIALISASI: muat save / mulai baru, jalankan loop
    ===================================================================== */
 
-/* ============================ CONFIG / DATA ============================ */
+/* ============ CONFIG / DATA ============ */
 const CONFIG = {
   W: 1280, H: 720,                 // ukuran canvas tetap
   DAY_SECONDS: 120,                // 1 hari game = 120 detik nyata
@@ -111,7 +90,12 @@ const CONFIG = {
   DRAIN: { rendah: 0.45, sedang: 0.75, tinggi: 1.10 },
   LAND_STAGES: [6, 8, 10],         // ukuran grid per tahap perluasan
   CAPACITY: { normal: 99, gudang: 300 },
-  SAVE_VERSION: 3,                 // versi format save (v1/v2 lama dimigrasi aman)
+  SAVE_VERSION: 5,                 // versi format save (v1-v4 lama dimigrasi aman)
+  // Dapur Olahan: upgrade, lama masak, maks batch, pengali nilai ~3x.
+  KITCHEN_CFG: { harga: 200, level: 4, cookSeconds: 20, maxBatch: 2, valueMult: 3.4, orderBonusMult: 2.0 },
+  // Sarang Lebah: harga & syarat upgrade, radius penyerbukan (petak),
+  // bonus skor kualitas di petak terserbuki, produksi & harga jual madu.
+  BEE_CFG: { harga: 250, level: 5, radius: 2, bonus: 0.15, honeySeconds: 45, honeyMax: 3, honeyPrice: 90, beeCount: 5 },
   // Pesanan Pasar: bonus koin = nilai jual pesanan x BONUS_MULT (di atas harga jual).
   ORDER: { bonusMult: 1.5, qtyMin: 2, qtyMax: 5 },
   // Kualitas panen 1-3 bintang: pengali harga jual & ambang skor perawatan.
@@ -145,6 +129,18 @@ const CROPS = [
 const CROP_BY_ID = {};
 CROPS.forEach(c => CROP_BY_ID[c.id] = c);
 
+// Resep olahan: 3 panen -> 1 olahan, bintang diwariskan, nilai ~3x.
+const RECIPES = [
+  { id:'sambal', nama:'Sambal Cabai',   crop:'cabai',    warna:'#d92b2b' },
+  { id:'saus',   nama:'Saus Tomat',     crop:'tomat',    warna:'#e64533' },
+  { id:'selai',  nama:'Selai Stroberi', crop:'stroberi', warna:'#e84a6f' },
+  { id:'sirup',  nama:'Sirup Anggur',   crop:'anggur',   warna:'#8e5bb5' },
+  { id:'kolak',  nama:'Kolak Labu',     crop:'labu',     warna:'#ef7d1a' },
+  { id:'selaimadu', nama:'Selai Madu',  crop:'stroberi', honey:1, warna:'#f2b63d' }, // 2 stroberi + 1 madu
+];
+const RECIPE_BY_ID = {};
+RECIPES.forEach(r => RECIPE_BY_ID[r.id] = r);
+
 // Musim: warna rumput/daun berubah halus, Hujan menumbuhkan 1.3x.
 const SEASONS = [
   { nama:'Semi',  rumput:'#8fbf6f', rumputGelap:'#7cab5c', daun:'#5d9c4a', tumbuhMult:1.0 },
@@ -163,6 +159,8 @@ const UPGRADES = [
   { id:'rumahkaca',  nama:'Rumah Kaca',         harga:500, level:6, sekali:true,  ket:'Kebal badai, tanah lebih lembap' },
   { id:'can2',       nama:'Penyiram Tembaga',   harga:180, level:3, sekali:true,  ket:'Siram pola plus 5 petak sekaligus' },
   { id:'can3',       nama:'Penyiram Emas',      harga:450, level:5, sekali:true,  ket:'Siram area 3x3 sekaligus' },
+  { id:'dapur',      nama:'Dapur Olahan',       harga:200, level:4, sekali:true,  ket:'Olah 3 panen jadi 1 olahan ~3x nilai' },
+  { id:'lebah',      nama:'Sarang Lebah',       harga:250, level:5, sekali:true,  ket:'Lebah menyerbuki petak dekat + madu' },
 ];
 
 // Pencapaian: toast sekali seumur permainan saat syarat tercapai.
@@ -175,6 +173,8 @@ const ACHIEVEMENTS = [
   { id:'pesanan1',nama:'Sahabat Pedagang',     ket:'Penuhi pesanan pasar pertama' },
   { id:'kaca',    nama:'Rumah Kaca Berdiri',   ket:'Bangun Rumah Kaca' },
   { id:'koin1000',nama:'Kaya Raya',            ket:'Pegang 1000 koin sekaligus' },
+  { id:'dapur1',  nama:'Koki Kebun',           ket:'Selesaikan olahan pertamamu di dapur' },
+  { id:'madu1',   nama:'Panen Madu',           ket:'Ambil madu pertama dari sarang lebah' },
 ];
 
 const PAL = {
@@ -184,7 +184,7 @@ const PAL = {
   merah:'#d64541', biruAir:'#5aa7d6',
 };
 
-/* ================================ STATE ================================ */
+/* ============ STATE ============ */
 let S = null; // seluruh state permainan (diisi oleh newGame()/loadGame())
 
 function emptyPlot() {
@@ -205,6 +205,11 @@ function makeGrid(n, old) {
   return g;
 }
 
+function emptyProcessed() {
+  const p = {};
+  RECIPES.forEach(r => { p[r.id] = emptyHarvest(); }); // [bintang1, bintang2, bintang3]
+  return p;
+}
 function newGame() {
   const seeds = {}, harvest = {};
   CROPS.forEach(c => { seeds[c.id] = 0; harvest[c.id] = emptyHarvest(); });
@@ -216,9 +221,13 @@ function newGame() {
     nextWeather: null,                              // ramalan cuaca besok (pasti dipakai esok hari)
     landStage: 0, grid: makeGrid(CONFIG.LAND_STAGES[0], null),
     seeds, harvest, fertilizer: 0,
+    processed: emptyProcessed(),                    // stok olahan per resep & bintang
+    cooking: [],                                    // batch masakan: {recipe, stars, t, done}
+    honey: 0, hiveHoney: 0, hiveTimer: 0,           // madu dimiliki / madu siap di sarang / timer produksi
+    bees: [],                                       // lebah terbang (transien, tidak disimpan)
     canTier: 1,                                     // tingkat penyiram: 1 Kayu, 2 Tembaga, 3 Emas
     selected: 0,                                    // indeks bibit terpilih (hotbar)
-    upgrades: { penyiram:false, gudang:false, rumahkaca:false },
+    upgrades: { penyiram:false, gudang:false, rumahkaca:false, dapur:false, lebah:false },
     player: { x: 640, y: 580, dir: 1, walk: 0, moving:false, target:null, waterT: 0 },
     pests: [], pestTimer: 25,
     quests: [], shopPrices: {}, shopTrend: {},
@@ -228,13 +237,14 @@ function newGame() {
     tutorialStep: 0, tutorialDone: false,           // tutorial 3 langkah (0..2, lalu selesai)
     particles: [], floats: [], notes: [],
     shopOpen: false, helpOpen: true, victory: false, victoryShown: false,
+    kitchenPanel: false,                            // panel pilih resep dapur terbuka
     muted: false, time: 0, saveTimer: 0, resetArm: 0,
     mouse: { x: 0, y: 0 }, uiButtons: [],
-    rainDrops: [], fireflies: [], leaves: [], sprinklerFxT: 0,
+    rainDrops: [], fireflies: [], leaves: [], sprinklerFxT: 0, steamPuffs: [],
   };
 }
 
-/* ============================== UTILITAS =============================== */
+/* ============ UTILITAS ============ */
 const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -269,9 +279,19 @@ function harvestBestStar(id) { // kualitas tertinggi yang dimiliki (0 = tidak ad
   if (!Array.isArray(h)) return h > 0 ? 1 : 0;
   return h[2] > 0 ? 3 : (h[1] > 0 ? 2 : (h[0] > 0 ? 1 : 0));
 }
+function processedCount(id) { // total olahan satu resep (semua kualitas)
+  const h = S.processed && S.processed[id];
+  return Array.isArray(h) ? h[0] + h[1] + h[2] : 0;
+}
+function processedBestStar(id) { // kualitas tertinggi olahan yang dimiliki (0 = tidak ada)
+  const h = S.processed && S.processed[id];
+  if (!Array.isArray(h)) return 0;
+  return h[2] > 0 ? 3 : (h[1] > 0 ? 2 : (h[0] > 0 ? 1 : 0));
+}
 function inventoryTotal() {
-  let t = S.fertilizer;
+  let t = S.fertilizer + (S.honey || 0);
   CROPS.forEach(c => t += S.seeds[c.id] + harvestCount(c.id));
+  RECIPES.forEach(r => t += processedCount(r.id));
   return t;
 }
 function capacity() { return S.upgrades.gudang ? CONFIG.CAPACITY.gudang : CONFIG.CAPACITY.normal; }
@@ -293,7 +313,7 @@ function burst(x, y, color, n, speed) {
 function xpNeed(level) { return 50 + (level - 1) * 30; } // XP untuk naik dari `level`
 function season() { return SEASONS[S.seasonIdx]; }
 
-/* ================================ AUDIO ================================ */
+/* ============ AUDIO ============ */
 // Semua suara disintesis WebAudio; konteks dibuat pada interaksi pertama.
 const AudioSys = {
   ctx: null, rainGain: null, musicT: 2,
@@ -362,8 +382,7 @@ const AudioSys = {
   click()  { this.tone(700, 0.05, 'sine', 0.07); },
   error()  { this.tone(160, 0.14, 'sawtooth', 0.07); },
   music(dt) {
-    // Musik ambient ala gamelan sederhana: bilah metalofon pentatonik pelog
-    // (nada + harmonik lembut) dengan gong pelan sesekali. Kalem, ikut mute.
+    // Musik gamelan sederhana: metalofon pelog + gong pelan, ikut mute.
     this.musicT -= dt;
     if (this.musicT <= 0) {
       this.musicT = rand(1.6, 3.4);
@@ -380,7 +399,7 @@ const AudioSys = {
   },
 };
 
-/* ===================== SISTEM: WAKTU & MUSIM ===================== */
+/* ============ SISTEM: WAKTU & MUSIM ============ */
 function timeLabel() {
   const t = S.dayTime;
   if (t < 0.22) return 'Pagi';
@@ -408,10 +427,9 @@ function updateTime(dt) {
   }
 }
 
-/* ========================= SISTEM: CUACA ========================= */
-// Cuaca: cerah | hujan | kemarau | badai (dengan fase peringatan).
-// Ramalan besok (S.nextWeather) digulung lebih dulu memakai musim esok
-// hari, lalu benar-benar dipakai saat hari berganti — ramalan selalu tepat.
+/* ============ SISTEM: CUACA ============ */
+// Cuaca: cerah|hujan|kemarau|badai. Ramalan besok digulung lebih dulu
+// lalu benar-benar dipakai esok hari — ramalan selalu tepat.
 function pickWeatherFor(seasonName) {
   const r = Math.random();
   if (seasonName === 'Hujan') return r < 0.45 ? 'hujan' : (r < 0.58 ? 'badai' : 'cerah');
@@ -477,12 +495,13 @@ function forEachPlot(fn) {
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) fn(S.grid[r][c], r, c);
 }
 
-/* ======================== SISTEM: TANAMAN ======================== */
+/* ============ SISTEM: TANAMAN ============ */
 function cropStage(p) { return p.growth >= 1 ? 2 : (p.growth >= 0.4 ? 1 : 0); }
-function harvestQuality(p) {
-  // Kualitas 1-3 bintang dari konsistensi air + bonus pupuk.
+function harvestQuality(p, r, c) {
+  // Kualitas 1-3 bintang: air + pupuk + penyerbukan lebah.
   const ratio = p.careTotal > 0 ? (p.careGood || 0) / p.careTotal : 1;
-  const score = ratio + (p.fertilized ? CONFIG.QUALITY.fertBonus : 0);
+  let score = ratio + (p.fertilized ? CONFIG.QUALITY.fertBonus : 0);
+  if (r !== undefined && isPollinated(r, c)) score += CONFIG.BEE_CFG.bonus;
   return score >= CONFIG.QUALITY.star3At ? 3 : (score >= CONFIG.QUALITY.star2At ? 2 : 1);
 }
 function resetPlotCare(p) { p.careGood = 0; p.careTotal = 0; }
@@ -525,12 +544,10 @@ function updateCrops(dt) {
   }
 }
 
-/* ========================= SISTEM: HAMA ========================== */
+/* ============ SISTEM: HAMA ============ */
 function scarecrowPos() {
-  // Orang-orangan sawah di sisi kanan-bawah pagar (di luar petak), cukup
-  // tinggi agar seluruh badannya terlihat di atas hotbar (hotbar mulai
-  // y 636; pusat orang-orangan maks ~590): mengusir hama dalam radius
-  // kecil di sekitarnya.
+  // Orang-orangan sawah di kanan-bawah pagar (di atas hotbar y 636):
+  // mengusir hama dalam radius kecil.
   const o = gridOrigin();
   return { x: o.x + o.w + 40, y: o.y + o.w - 42, r: 115 };
 }
@@ -595,7 +612,7 @@ function shooPest(pest) {
   floatText(pest.x, pest.y - 14, 'Hush!', PAL.teks);
 }
 
-/* ==================== SISTEM: EKONOMI & TOKO ===================== */
+/* ============ SISTEM: EKONOMI & TOKO ============ */
 function rollShopPrices() {
   CROPS.forEach(c => {
     const mult = rand(0.7, 1.3); // harga harian naik-turun +-30%
@@ -607,6 +624,11 @@ function sellPriceOf(def, stars) {
   // Musim unggulan: harga jual +25%. Kualitas: bintang 1/2/3 = x1.0/x1.25/x1.6.
   const q = CONFIG.QUALITY.mult[(stars || 1) - 1];
   return Math.round(def.jual * (def.musim === season().nama ? 1.25 : 1) * q);
+}
+function processedPriceOf(rec, stars) {
+  // Nilai olahan: ~3x harga hasil panen per buah pada bintang yang sama
+  // (bahan 3 buah sejenis, bintang diwariskan dari bahan).
+  return Math.round(sellPriceOf(CROP_BY_ID[rec.crop], stars) * CONFIG.KITCHEN_CFG.valueMult);
 }
 function buySeed(def) {
   const price = S.shopPrices[def.id] || def.bibit;
@@ -630,6 +652,8 @@ function buyUpgrade(u) {
   else if (u.id === 'lahan2') expandLand(2);
   else if (u.id === 'can2') S.canTier = Math.max(S.canTier, 2);
   else if (u.id === 'can3') S.canTier = 3;
+  else if (u.id === 'dapur') { S.upgrades.dapur = true; notify('Dapur Olahan berdiri di dekat kotak JUAL!'); }
+  else if (u.id === 'lebah') { S.upgrades.lebah = true; spawnBees(); notify('Sarang Lebah terpasang di tepi kebun!'); }
   notify('Berhasil membeli: ' + u.nama);
   AudioSys.sell(); saveGame();
 }
@@ -641,6 +665,8 @@ function upgradeOwned(id) {
   if (id === 'lahan2') return S.landStage >= 2;
   if (id === 'can2') return S.canTier >= 2;
   if (id === 'can3') return S.canTier >= 3;
+  if (id === 'dapur') return S.upgrades.dapur;
+  if (id === 'lebah') return S.upgrades.lebah;
   return false;
 }
 function expandLand(stage) {
@@ -655,7 +681,16 @@ function sellAll() {
       if (n > 0) { total += n * sellPriceOf(c, s); count += n; S.harvest[c.id][s - 1] = 0; }
     }
   });
-  if (count === 0) { AudioSys.error(); notify('Belum ada hasil panen untuk dijual.'); return; }
+  // Olahan dapur ikut terjual di kotak JUAL (nilai ~3x hasil panen).
+  RECIPES.forEach(rec => {
+    for (let s = 1; s <= 3; s++) {
+      const n = S.processed[rec.id][s - 1];
+      if (n > 0) { total += n * processedPriceOf(rec, s); count += n; S.processed[rec.id][s - 1] = 0; }
+    }
+  });
+  // Madu dari sarang lebah ikut terjual.
+  if (S.honey > 0) { total += S.honey * CONFIG.BEE_CFG.honeyPrice; count += S.honey; S.honey = 0; }
+  if (count === 0) { AudioSys.error(); notify('Belum ada hasil panen/olahan untuk dijual.'); return; }
   S.coins += total;
   if (S.coins >= 1000) award('koin1000');
   addXp(count * 2);
@@ -685,7 +720,7 @@ function checkVictory() {
   }
 }
 
-/* ======================== SISTEM: QUEST ========================== */
+/* ============ SISTEM: QUEST ============ */
 function makeQuests() {
   const pool = [];
   const unlocked = CROPS.filter(c => S.level >= c.level);
@@ -696,6 +731,8 @@ function makeQuests() {
   pool.push({ type:'sell', target: randi(4, 8), label: 'Jual N hasil panen', reward: 35 });
   pool.push({ type:'earn', target: randi(80, 160), label: 'Dapat N koin dari penjualan', reward: 45 });
   pool.push({ type:'shoo', target: randi(1, 3), label: 'Usir N hama', reward: 30 });
+  // Quest dapur hanya muncul bila Dapur Olahan sudah dimiliki.
+  if (S.upgrades.dapur) pool.push({ type:'cook', crop:'selai', target: 2, label: 'Olah N selai', reward: 50 });
   // Ambil 3 quest berbeda secara acak.
   const chosen = [];
   while (chosen.length < 3 && pool.length) {
@@ -712,7 +749,7 @@ function questEvent(type, n, cropId) {
   tutorialEvent(type);
   S.quests.forEach(q => {
     if (q.done || q.type !== type) return;
-    if (type === 'harvest' && q.crop !== cropId) return;
+    if ((type === 'harvest' || type === 'cook') && q.crop !== cropId) return;
     q.progress += n;
     if (q.progress >= q.target) {
       q.done = true;
@@ -723,29 +760,46 @@ function questEvent(type, n, cropId) {
   });
 }
 
-/* ==================== SISTEM: PESANAN PASAR ===================== */
+/* ============ SISTEM: PESANAN PASAR ============ */
 // Pedagang meminta jenis + jumlah + kualitas bintang dengan bonus koin
 // besar. Ganti tiap hari; dipenuhi dengan E di dekat kotak jual.
 function makeOrder() {
+  const stars = S.level >= 4 ? randi(1, 3) : randi(1, 2);
+  // Bila dapur sudah dimiliki, pedagang kadang meminta OLAHAN (bonus lebih besar).
+  if (S.upgrades.dapur && Math.random() < 0.35) {
+    const rec = RECIPES[randi(0, RECIPES.length - 1)];
+    S.order = { crop: rec.crop, recipe: rec.id, qty: randi(1, 3), stars, done: false };
+    return;
+  }
   const unlocked = CROPS.filter(c => S.level >= c.level);
   const def = unlocked[randi(0, unlocked.length - 1)];
-  const stars = S.level >= 4 ? randi(1, 3) : randi(1, 2);
   const qty = randi(CONFIG.ORDER.qtyMin, CONFIG.ORDER.qtyMax);
-  S.order = { crop: def.id, qty, stars, done: false };
+  S.order = { crop: def.id, recipe: null, qty, stars, done: false };
 }
-function orderPay() { // total bayaran: nilai jual + bonus besar
+function orderName() { // nama barang yang diminta (olahan atau hasil panen)
+  const o = S.order; if (!o) return '';
+  return o.recipe ? RECIPE_BY_ID[o.recipe].nama : CROP_BY_ID[o.crop].nama;
+}
+function orderHave() { // stok barang pesanan pada bintang yang diminta
   const o = S.order; if (!o) return 0;
-  const base = o.qty * sellPriceOf(CROP_BY_ID[o.crop], o.stars);
-  return base + Math.round(base * CONFIG.ORDER.bonusMult);
+  return o.recipe ? S.processed[o.recipe][o.stars - 1] : S.harvest[o.crop][o.stars - 1];
+}
+function orderPay() { // total bayaran: nilai jual + bonus besar (olahan: bonus lebih besar)
+  const o = S.order; if (!o) return 0;
+  const unit = o.recipe ? processedPriceOf(RECIPE_BY_ID[o.recipe], o.stars) : sellPriceOf(CROP_BY_ID[o.crop], o.stars);
+  const base = o.qty * unit;
+  const mult = o.recipe ? CONFIG.KITCHEN_CFG.orderBonusMult : CONFIG.ORDER.bonusMult;
+  return base + Math.round(base * mult);
 }
 function canFulfillOrder() {
   const o = S.order;
-  return o && !o.done && S.harvest[o.crop][o.stars - 1] >= o.qty;
+  return o && !o.done && orderHave() >= o.qty;
 }
 function fulfillOrder() {
-  const o = S.order, def = CROP_BY_ID[o.crop];
+  const o = S.order;
   const pay = orderPay();
-  S.harvest[o.crop][o.stars - 1] -= o.qty;
+  if (o.recipe) S.processed[o.recipe][o.stars - 1] -= o.qty;
+  else S.harvest[o.crop][o.stars - 1] -= o.qty;
   o.done = true;
   S.coins += pay;
   addXp(o.qty * 3);
@@ -753,7 +807,7 @@ function fulfillOrder() {
   questEvent('earn', pay);
   floatText(S.player.x, S.player.y - 48, '+' + pay + ' koin', '#8a6d1f');
   burst(S.player.x, S.player.y - 20, PAL.emas, 14, 95);
-  notify('Pesanan ' + def.nama + ' terpenuhi! +' + pay + ' koin');
+  notify('Pesanan ' + orderName() + ' terpenuhi! +' + pay + ' koin');
   AudioSys.sell();
   award('pesanan1');
   saveGame();
@@ -763,7 +817,168 @@ function sellOrOrder() {
   if (canFulfillOrder()) fulfillOrder(); else sellAll();
 }
 
-/* ======================= SISTEM: HEWAN =========================== */
+/* ============ SISTEM: DAPUR OLAHAN ============ */
+// 3 panen -> 1 olahan ~3x (Lv4); masak 20 dtk maks 2 batch; E = panel.
+const KITCHEN = { x: 52, y: 252, w: 134, h: 96 }; // tepat di atas kotak JUAL
+function kitchenCenter() { return { x: KITCHEN.x + KITCHEN.w / 2, y: KITCHEN.y + KITCHEN.h / 2 }; }
+function chimneyPos() { return { x: KITCHEN.x + 98, y: KITCHEN.y - 16 }; }
+function nearKitchen() {
+  const kc = kitchenCenter();
+  return dist(S.player.x, S.player.y, kc.x, kc.y) < 118;
+}
+function cookableStar(rec) {
+  // Bintang bahan terendah yang cukup (3, atau 2 + madu untuk Selai Madu).
+  if (rec.honey && S.honey < rec.honey) return 0;
+  const need = rec.honey ? 2 : 3;
+  for (let s = 1; s <= 3; s++) if (S.harvest[rec.crop][s - 1] >= need) return s;
+  return 0;
+}
+function startCook(rec) {
+  if (!S.upgrades.dapur) { AudioSys.error(); notify('Bangun Dapur Olahan dulu di toko (Lv ' + CONFIG.KITCHEN_CFG.level + ').'); return false; }
+  if (S.cooking.length >= CONFIG.KITCHEN_CFG.maxBatch) { AudioSys.error(); notify('Dapur penuh — ambil dulu hasil yang selesai.'); return false; }
+  const stars = cookableStar(rec);
+  if (!stars) { AudioSys.error(); notify(rec.honey ? 'Butuh 2 ' + CROP_BY_ID[rec.crop].nama + ' + ' + rec.honey + ' madu.' : 'Butuh 3 ' + CROP_BY_ID[rec.crop].nama + ' sejenis (bintang sama).'); return false; }
+  S.harvest[rec.crop][stars - 1] -= rec.honey ? 2 : 3;
+  if (rec.honey) S.honey -= rec.honey;
+  S.cooking.push({ recipe: rec.id, stars, t: 0, done: false });
+  const kc = kitchenCenter();
+  floatText(kc.x, KITCHEN.y - 34, 'Memasak ' + rec.nama + '…', '#8a5a33');
+  AudioSys.plant();
+  saveGame();
+  return true;
+}
+function collectCook(idx) {
+  const b = S.cooking[idx];
+  if (!b || !b.done) return false;
+  if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Jual dulu hasil panen.'); return false; }
+  const rec = RECIPE_BY_ID[b.recipe];
+  S.processed[rec.id][b.stars - 1]++;
+  S.cooking.splice(idx, 1);
+  const kc = kitchenCenter();
+  floatText(kc.x, KITCHEN.y - 34, '+' + rec.nama + ' ' + '★'.repeat(b.stars), '#b8860b');
+  burst(kc.x, KITCHEN.y + 30, rec.warna, 10, 80);
+  AudioSys.harvest();
+  questEvent('cook', 1, rec.id);
+  award('dapur1');
+  saveGame();
+  return true;
+}
+function kitchenInteract() {
+  // E di dekat dapur: ambil hasil yang selesai dulu, selain itu
+  // buka/tutup panel pilih resep.
+  if (!S.upgrades.dapur) { notify('Dapur Olahan: beli di toko (B) — ' + CONFIG.KITCHEN_CFG.harga + ' koin, Level ' + CONFIG.KITCHEN_CFG.level + '.'); return; }
+  const doneIdx = S.cooking.findIndex(b => b.done);
+  if (doneIdx >= 0) { collectCook(doneIdx); return; }
+  S.kitchenPanel = !S.kitchenPanel;
+  AudioSys.click();
+}
+function updateCooking(dt) {
+  if (!S.upgrades.dapur) return;
+  let anyCooking = false;
+  S.cooking.forEach(b => {
+    if (b.done) return;
+    anyCooking = true;
+    b.t += dt;
+    if (b.t >= CONFIG.KITCHEN_CFG.cookSeconds) {
+      b.done = true;
+      const rec = RECIPE_BY_ID[b.recipe];
+      notify(rec.nama + ' selesai dimasak! Ambil di dapur (E).');
+      const kc = kitchenCenter();
+      burst(kc.x, KITCHEN.y + 24, PAL.emas, 10, 80);
+      AudioSys.harvest();
+    }
+  });
+  // Uap/asap dari cerobong selama ada batch yang sedang dimasak.
+  if (anyCooking && Math.random() < 0.5) {
+    const cp = chimneyPos();
+    S.steamPuffs.push({ x: cp.x + rand(-3, 3), y: cp.y, r: rand(3.5, 6), t: 0, life: rand(1.4, 2.2) });
+  }
+  S.steamPuffs = S.steamPuffs.filter(pf => {
+    pf.t += dt;
+    pf.y -= 22 * dt;
+    pf.x += 7 * dt;
+    pf.r += 6 * dt;
+    return pf.t < pf.life;
+  });
+  // Panel resep tertutup sendiri bila pemain berjalan menjauh.
+  if (S.kitchenPanel && !nearKitchen()) S.kitchenPanel = false;
+}
+
+/* ============ SISTEM: SARANG LEBAH ============ */
+// Sarang di tepi kanan kebun (upgrade Lv5). Petak radius 2 terserbuki
+// (bintang lebih tinggi); madu berkala diambil E, dijual / bahan olahan.
+function hiveCell() { return { r: 3, c: gridSize() }; } // sel virtual tepat di kanan petak terluar
+function hivePos() {
+  const o = gridOrigin(), n = gridSize();
+  return { x: o.x + n * CONFIG.CELL + CONFIG.CELL / 2, y: o.y + CONFIG.CELL * 3.5 };
+}
+function isPollinated(r, c) {
+  if (!S.upgrades.lebah) return false;
+  const h = hiveCell();
+  return Math.max(Math.abs(r - h.r), Math.abs(c - h.c)) <= CONFIG.BEE_CFG.radius;
+}
+function nearHive() {
+  const hp = hivePos();
+  return dist(S.player.x, S.player.y, hp.x, hp.y) < 86;
+}
+function spawnBees() {
+  const hp = hivePos();
+  S.bees = [];
+  for (let i = 0; i < CONFIG.BEE_CFG.beeCount; i++)
+    S.bees.push({ x: hp.x + rand(-8, 8), y: hp.y + rand(-6, 6), tx: hp.x, ty: hp.y, t: rand(0.2, 2.4), ph: rand(0, 6.28), hover: 0 });
+}
+function beeTarget(b) {
+  // Target lebah: kebanyakan tanaman (diutamakan zona terserbuki),
+  // kadang kembali ke sarang.
+  const hp = hivePos();
+  if (Math.random() < 0.3) { b.tx = hp.x + rand(-10, 10); b.ty = hp.y + rand(-8, 8); return; }
+  const crops = [], near = [];
+  forEachPlot((p, r, c) => { if (p.crop) { crops.push({ r, c }); if (isPollinated(r, c)) near.push({ r, c }); } });
+  const pool = near.length && Math.random() < 0.7 ? near : crops;
+  if (!pool.length) { b.tx = hp.x + rand(-26, 26); b.ty = hp.y + rand(-18, 18); return; }
+  const t = pool[randi(0, pool.length - 1)], ctr = plotCenter(t.r, t.c);
+  b.tx = ctr.x + rand(-12, 12); b.ty = ctr.y - rand(6, 18);
+}
+function updateBees(dt) {
+  if (!S.upgrades.lebah) { S.bees = []; return; }
+  if (!S.bees || !S.bees.length) spawnBees();
+  // Produksi madu berkala (maks tersimpan di sarang).
+  if (S.hiveHoney < CONFIG.BEE_CFG.honeyMax) {
+    S.hiveTimer += dt;
+    if (S.hiveTimer >= CONFIG.BEE_CFG.honeySeconds) {
+      S.hiveTimer = 0; S.hiveHoney++;
+      notify('Sarang lebah menghasilkan madu! Ambil dengan E.');
+    }
+  } else S.hiveTimer = 0;
+  // Gerak lebah: terbang ke target, melayang sebentar, pilih target baru.
+  S.bees.forEach(b => {
+    const d = dist(b.x, b.y, b.tx, b.ty);
+    if (d > 7) {
+      const sp = 105;
+      b.x += (b.tx - b.x) / d * sp * dt;
+      b.y += (b.ty - b.y) / d * sp * dt;
+      b.hover = 0;
+    } else {
+      b.hover += dt;
+      if (b.hover > rand(1.2, 2.6)) { b.hover = 0; beeTarget(b); }
+    }
+  });
+}
+function collectHoney() {
+  if (!S.upgrades.lebah) { notify('Sarang Lebah: beli di toko (B) — ' + CONFIG.BEE_CFG.harga + ' koin, Level ' + CONFIG.BEE_CFG.level + '.'); return; }
+  if (S.hiveHoney <= 0) { notify('Sarang belum menghasilkan madu.'); return; }
+  if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Jual dulu hasil panen.'); return; }
+  S.hiveHoney--; S.honey++;
+  const hp = hivePos();
+  floatText(hp.x, hp.y - 44, '+Madu', '#b8860b');
+  burst(hp.x, hp.y - 16, PAL.emas, 10, 80);
+  AudioSys.harvest();
+  award('madu1');
+  saveGame();
+}
+function hiveInteract() { collectHoney(); }
+
+/* ============ SISTEM: HEWAN ============ */
 // Kucing kebun: berkeliaran santai, mengejar hama sampai kabur.
 // Tidak mengganggu gameplay (tidak memakan tanaman / menghalangi aksi).
 function updateAnimal(dt) {
@@ -792,7 +1007,7 @@ function updateAnimal(dt) {
   a.y = clamp(a.y, 110, CONFIG.H - 110);
 }
 
-/* ============ SISTEM: PENCAPAIAN & TUTORIAL ==================== */
+/* ============ PENCAPAIAN & TUTORIAL ============ */
 function award(id) {
   if (!S.achievements || S.achievements[id]) return;
   const def = ACHIEVEMENTS.find(x => x.id === id);
@@ -818,7 +1033,7 @@ function tutorialEvent(type) {
   }
 }
 
-/* ========================= SAVE / LOAD =========================== */
+/* ============ SAVE / LOAD ============ */
 function saveGame() {
   try {
     const data = {
@@ -827,6 +1042,8 @@ function saveGame() {
       day: S.day, seasonIdx: S.seasonIdx, dayTime: S.dayTime,
       weather: S.weather, nextWeather: S.nextWeather, landStage: S.landStage, grid: S.grid,
       seeds: S.seeds, harvest: S.harvest, fertilizer: S.fertilizer,
+      processed: S.processed, cooking: S.cooking,
+      honey: S.honey, hiveHoney: S.hiveHoney,
       canTier: S.canTier,
       selected: S.selected, upgrades: S.upgrades,
       quests: S.quests, shopPrices: S.shopPrices, shopTrend: S.shopTrend,
@@ -845,16 +1062,23 @@ function loadGame() {
     const d = JSON.parse(raw);
     if (!d || typeof d !== 'object') return false;
     S = newGame();
-    // Migrasi save lama (v1 tanpa field v, v2 tanpa field baru): panen angka
-    // -> [b1,b2,b3], petak lama diberi field perawatan, canTier default 1,
-    // field baru (order/achievements/tutorial) diberi default. Semua angka
-    // divalidasi; data rusak/tidak lengkap tidak akan crash.
+    // Migrasi save lama: panen angka -> [b1,b2,b3], field baru diberi
+    // default (v4: olahan+masakan; v5: madu+sarang). Angka divalidasi.
     const num = (v, def) => (typeof v === 'number' && isFinite(v) ? v : def);
     const harvest = {};
     CROPS.forEach(c => {
       const h = d.harvest && d.harvest[c.id];
       harvest[c.id] = Array.isArray(h) ? [num(h[0], 0), num(h[1], 0), num(h[2], 0)] : [num(h, 0), 0, 0];
     });
+    const processed = {};
+    RECIPES.forEach(r => {
+      const h = d.processed && d.processed[r.id];
+      processed[r.id] = Array.isArray(h) ? [num(h[0], 0), num(h[1], 0), num(h[2], 0)] : [0, 0, 0];
+    });
+    const cooking = (Array.isArray(d.cooking) ? d.cooking : [])
+      .filter(b => b && RECIPE_BY_ID[b.recipe])
+      .slice(0, CONFIG.KITCHEN_CFG.maxBatch)
+      .map(b => ({ recipe: b.recipe, stars: clamp(num(b.stars, 1), 1, 3), t: clamp(num(b.t, 0), 0, CONFIG.KITCHEN_CFG.cookSeconds), done: !!b.done }));
     const seeds = {};
     CROPS.forEach(c => { seeds[c.id] = num(d.seeds && d.seeds[c.id], 0); });
     Object.assign(S, {
@@ -867,13 +1091,15 @@ function loadGame() {
       nextWeather: ['cerah','hujan','kemarau','badai'].includes(d.nextWeather) ? d.nextWeather : null,
       landStage: clamp(num(d.landStage, 0), 0, CONFIG.LAND_STAGES.length - 1),
       seeds, harvest, fertilizer: num(d.fertilizer, 0),
+      processed, cooking,
+      honey: Math.max(0, num(d.honey, 0)), hiveHoney: clamp(num(d.hiveHoney, 0), 0, CONFIG.BEE_CFG.honeyMax),
       canTier: clamp(num(d.canTier, 1), 1, 3),
       selected: clamp(num(d.selected, 0), 0, CROPS.length - 1),
-      upgrades: Object.assign({ penyiram:false, gudang:false, rumahkaca:false }, d.upgrades || {}),
+      upgrades: Object.assign({ penyiram:false, gudang:false, rumahkaca:false, dapur:false, lebah:false }, d.upgrades || {}),
       quests: Array.isArray(d.quests) ? d.quests : [],
       shopPrices: (d.shopPrices && typeof d.shopPrices === 'object') ? d.shopPrices : {},
       shopTrend: (d.shopTrend && typeof d.shopTrend === 'object') ? d.shopTrend : {},
-      order: (d.order && CROP_BY_ID[d.order.crop]) ? d.order : null,
+      order: (d.order && CROP_BY_ID[d.order.crop] && (!d.order.recipe || RECIPE_BY_ID[d.order.recipe])) ? d.order : null,
       achievements: (d.achievements && typeof d.achievements === 'object') ? d.achievements : {},
       tutorialDone: !!d.tutorialDone,
       victoryShown: !!d.victoryShown, muted: !!d.muted,
@@ -902,7 +1128,7 @@ function resetGame() {
   notify('Permainan dimulai ulang.');
 }
 
-/* ===================== AKSI PEMAIN (KONTEKSTUAL) ===================== */
+/* ============ AKSI PEMAIN ============ */
 function waterArea(r, c) {
   // Petak yang tersiram per tingkat penyiram: Kayu 1, Tembaga plus 5, Emas 3x3.
   const n = gridSize(), out = [];
@@ -948,7 +1174,7 @@ function doActionOnPlot(r, c) {
     // Panen.
     const def = CROP_BY_ID[p.crop];
     if (inventoryTotal() >= capacity()) { AudioSys.error(); notify('Inventaris penuh! Jual dulu hasil panen.'); return; }
-    const stars = harvestQuality(p);
+    const stars = harvestQuality(p, r, c);
     S.harvest[p.crop][stars - 1]++;
     S.totalHarvests++;
     award('panen1');
@@ -976,12 +1202,19 @@ function doActionOnPlot(r, c) {
   saveGame();
 }
 function doInteract() {
-  // Prioritas: hama dekat -> bedeng -> kotak jual.
+  // Prioritas: hama dekat -> madu siap di sarang -> bedeng -> dapur /
+  // kotak jual (yang lebih dekat) -> sarang lebah.
   const pest = S.pests.find(p => !p.flee && dist(S.player.x, S.player.y, p.x, p.y) < 78);
   if (pest) { shooPest(pest); return; }
+  if (nearHive() && S.upgrades.lebah && S.hiveHoney > 0) { collectHoney(); return; }
   const np = nearestPlot();
   if (np) { doActionOnPlot(np.r, np.c); return; }
+  const kc = kitchenCenter(), sb = { x: SELL_BOX.x + SELL_BOX.w / 2, y: SELL_BOX.y + SELL_BOX.h / 2 };
+  const dK = dist(S.player.x, S.player.y, kc.x, kc.y), dS = dist(S.player.x, S.player.y, sb.x, sb.y);
+  if (nearKitchen() && (!nearSellBox() || dK <= dS)) { kitchenInteract(); return; }
   if (nearSellBox()) { sellOrOrder(); return; }
+  if (nearKitchen()) { kitchenInteract(); return; }
+  if (nearHive()) { hiveInteract(); return; }
 }
 function updatePlayer(dt) {
   const pl = S.player;
@@ -998,6 +1231,8 @@ function updatePlayer(dt) {
     if (d <= arriveR) {
       if (t.kind === 'plot') doActionOnPlot(t.r, t.c);
       else if (t.kind === 'sell') sellOrOrder();
+      else if (t.kind === 'kitchen') kitchenInteract();
+      else if (t.kind === 'hive') hiveInteract();
       else if (t.kind === 'pest' && t.pest && !t.pest.flee) shooPest(t.pest);
       pl.target = null;
     } else {
@@ -1028,11 +1263,9 @@ function updatePlayer(dt) {
   }
 }
 
-/* ================== MODE DEMO (F6 / F7 / F8 / F9) ================== */
-// Jalan pintas untuk screenshot: banner hilang otomatis setelah 2 detik,
-// petani selalu berdiri di luar petak agar tidak menutupi tanaman.
-// Setiap demo MERESET state dulu (lahan, upgrade, hama, level, cuaca,
-// inventaris) agar demo sebelumnya tidak terbawa (mis. F8 -> F9).
+/* ============ MODE DEMO (F6/F7/F8/F9) ============ */
+// Untuk screenshot: banner hilang 2 dtk, petani di luar petak. Setiap
+// demo MERESET state dulu agar demo sebelumnya tidak terbawa.
 function demoResetBase() {
   const muted = S ? S.muted : false;
   S = newGame();
@@ -1060,11 +1293,8 @@ function demoFillGarden(full) {
   });
 }
 function demoFarmerOutside() {
-  // Petani di sisi kiri kebun (area bebas di atas jalan setapak tengah,
-  // sekitar x 280-330 & y 330-420 pada lahan 10x10), di luar petak dan
-  // jauh di atas hotbar (hotbar mulai y 636), sedang menyiram petak
-  // terdekat (kolom kiri, baris tengah) dengan semburan air yang jelas.
-  // Posisi relatif terhadap kebun agar tetap pas di semua ukuran lahan.
+  // Petani di sisi kiri kebun (di luar petak, di atas hotbar y 636),
+  // menyiram petak terdekat; posisi relatif agar pas di semua lahan.
   const o = gridOrigin(), n = gridSize();
   const target = plotCenter(Math.floor(n / 2), 0);
   S.player.x = Math.max(40, o.x - 56); S.player.y = target.y; S.player.dir = 1; S.player.target = null;
@@ -1083,21 +1313,44 @@ function demoOrderPartial() {
   // Pesanan Pasar tampil dengan progres sebagian (stok = qty - 1).
   if (!S.order) return;
   const o = S.order;
-  S.harvest[o.crop][o.stars - 1] = Math.max(1, o.qty - 1);
+  if (o.recipe) S.processed[o.recipe][o.stars - 1] = Math.max(1, o.qty - 1);
+  else S.harvest[o.crop][o.stars - 1] = Math.max(1, o.qty - 1);
+}
+function demoKitchen(batchT, withDone) {
+  // Dapur berdiri dengan batch sedang memasak (progres terlihat, uap
+  // keluar dari cerobong) + stok olahan terisi untuk panel OLAHAN.
+  S.upgrades.dapur = true;
+  const fill = { sambal: [1, 2, 3], saus: [2, 3, 1], selai: [1, 3, 4], sirup: [0, 2, 2], kolak: [2, 1, 3], selaimadu: [1, 2, 2] };
+  RECIPES.forEach(r => { S.processed[r.id] = fill[r.id].slice(); });
+  S.cooking = [{ recipe: 'selai', stars: 3, t: batchT, done: false }];
+  if (withDone) S.cooking.push({ recipe: 'sambal', stars: 2, t: CONFIG.KITCHEN_CFG.cookSeconds, done: true });
+  // Semai beberapa kepulan uap awal agar cerobong langsung terlihat berasap.
+  const cp = chimneyPos();
+  for (let i = 0; i < 5; i++) S.steamPuffs.push({ x: cp.x + i * 3, y: cp.y - i * 9, r: 4 + i * 1.6, t: i * 0.28, life: 1.8 });
+}
+function demoHive() {
+  // Sarang + lebah di petak terserbuki (terlihat di screenshot) + madu.
+  S.upgrades.lebah = true;
+  S.honey = 3; S.hiveHoney = 1; S.hiveTimer = 0;
+  spawnBees();
+  const n = gridSize(), spots = [];
+  forEachPlot((p, r, c) => { if (isPollinated(r, c)) spots.push({ r, c }); });
+  S.bees.forEach((b, i) => {
+    const s = spots.length ? spots[i % spots.length] : { r: 1, c: Math.max(0, n - 1) };
+    const ctr = plotCenter(s.r, s.c);
+    b.x = ctr.x + (i % 3 - 1) * 12; b.y = ctr.y - 14 - (i % 2) * 8;
+    b.tx = b.x; b.ty = b.y; b.hover = i * 0.4; // melayang di tempat dulu
+  });
 }
 function demoCatInside() {
-  // Kucing di dalam area kebun, jelas terlihat, diam cukup lama di
-  // posisinya (y maks ~570 pada lahan 10x10, jauh di atas hotbar y 636)
-  // agar tidak berkeliaran ke area hotbar selama screenshot demo.
+  // Kucing di dalam kebun (y maks ~570, di atas hotbar), diam lama.
   const n = gridSize();
   const ctr = plotCenter(Math.max(0, n - 2), Math.min(n - 1, 2));
   S.animal.x = ctr.x + 18; S.animal.y = ctr.y + 16;
   S.animal.tx = S.animal.x; S.animal.ty = S.animal.y; S.animal.t = 25; S.animal.dir = 1;
 }
 function demoHarvestFx() {
-  // Partikel panen + popup "+koin" berulang di satu petak siap panen di
-  // area kanan-atas kebun — jauh dari kucing (kucing di kiri-bawah) agar
-  // popup tidak menumpuk di atas kucing.
+  // Partikel + popup "+koin" di petak kanan-atas (jauh dari kucing).
   const n = gridSize();
   const ctr = plotCenter(Math.min(2, n - 1), Math.min(n - 2, 6));
   S._demoFx = { x: ctr.x, y: ctr.y - 6, t: 0.2 };
@@ -1114,6 +1367,8 @@ function demoMode() { // F9: siang, kebun penuh tanaman beragam 3 tahap
   S.fertilizer = 3;
   S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
   S.pests.length = 0;
+  demoKitchen(8, false); // dapur + 1 batch memasak (~40%) + stok olahan (sebelum quest agar quest olah bisa muncul)
+  demoHive(); // sarang lebah + lebah di petak terserbuki + madu siap diambil
   makeQuests();
   demoQuestPartial([0.6, 0.5, 0.7]);
   demoFillGarden(false);
@@ -1138,6 +1393,8 @@ function demoEndgame() { // F8: akhir permainan — lahan 10x10 penuh, rumah kac
   S.fertilizer = 8;
   S.selected = 0; S.shopOpen = false; S.helpOpen = false; S.victory = false;
   S.pests.length = 0;
+  demoKitchen(11, true); // dapur + batch memasak (~55%) + 1 batch selesai siap diambil (sebelum quest agar quest olah bisa muncul)
+  demoHive(); // sarang lebah + lebah di petak terserbuki + madu siap diambil
   makeQuests();
   demoQuestPartial([0.6, 0.7, 0.5]);
   demoFillGarden(true);
@@ -1186,8 +1443,7 @@ function demoNight() { // F7: malam hujan, hama menyerang, quest hampir selesai
   makeQuests();
   S.quests.forEach(q => { if (q.target < 3) { q.target = 3; q.label = q.label.replace(/\d+/, '3'); } q.progress = q.target - 1; }); // hampir selesai
   demoFillGarden(false);
-  // Hama menempel di tanaman (penanda "!" tampil sejak awal, eatT kecil
-  // agar keadaan ini bertahan pada 2-4 detik pertama) + satu dekat petani.
+  // Hama menempel di tanaman ("!" sejak awal) + satu dekat petani.
   S.pests.length = 0;
   S.pestTimer = 30; // jangan spawn hama baru (hindari toast tambahan)
   const n7 = gridSize();
@@ -1205,7 +1461,7 @@ function demoNight() { // F7: malam hujan, hama menyerang, quest hampir selesai
   saveGame();
 }
 
-/* ================================ INPUT ============================== */
+/* ============ INPUT ============ */
 const keys = {};
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -1242,6 +1498,18 @@ canvas.addEventListener('mousedown', e => {
     S.player.target = { kind: 'sell', x: SELL_BOX.x + SELL_BOX.w / 2, y: SELL_BOX.y + SELL_BOX.h + 26 };
     return;
   }
+  // Klik dapur: jalan ke sana lalu buka panel resep / ambil hasil.
+  if (m.x >= KITCHEN.x && m.x <= KITCHEN.x + KITCHEN.w && m.y >= KITCHEN.y - 20 && m.y <= KITCHEN.y + KITCHEN.h) {
+    const kc = kitchenCenter();
+    S.player.target = { kind: 'kitchen', x: kc.x, y: KITCHEN.y + KITCHEN.h + 22 };
+    return;
+  }
+  // Klik sarang lebah: jalan ke sana lalu ambil madu.
+  const hp = hivePos();
+  if (dist(m.x, m.y, hp.x, hp.y) < 42) {
+    S.player.target = { kind: 'hive', x: hp.x, y: hp.y + 42 };
+    return;
+  }
   // Klik bedeng: jalan ke sana lalu beraksi.
   const pa = plotAt(m.x, m.y);
   if (pa) {
@@ -1268,8 +1536,8 @@ window.addEventListener('keydown', e => {
   if (k === 'f8') { e.preventDefault(); demoEndgame(); return; }
   if (k === 'f7') { e.preventDefault(); demoNight(); return; }
   if (k === 'f6') { e.preventDefault(); demoVictory(); return; }
-  if (k === 'escape') { S.shopOpen = false; return; }
-  if (k === 'b') { S.shopOpen = !S.shopOpen; AudioSys.click(); return; }
+  if (k === 'escape') { S.shopOpen = false; S.kitchenPanel = false; return; }
+  if (k === 'b') { S.shopOpen = !S.shopOpen; S.kitchenPanel = false; AudioSys.click(); return; }
   if (k === 'h') { S.helpOpen = true; return; }
   if (k === 'm') { S.muted = !S.muted; AudioSys.setRain(false); notify(S.muted ? 'Suara mati.' : 'Suara nyala.'); return; }
   if (S.shopOpen) return;
@@ -1279,7 +1547,7 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 
-/* ================================ RENDER ============================= */
+/* ============ RENDER ============ */
 function rr(x, y, w, h, r) { // rounded rect path
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -1313,8 +1581,7 @@ function drawDecorations(s) {
   rr(190, o.y + o.w / 2 - 14, o.x - 190 - 8, 28, 12); ctx.fill();
   ctx.fillStyle = 'rgba(160,120,70,0.35)';
   for (let x = 210; x < o.x - 30; x += 34) { ctx.beginPath(); ctx.ellipse(x, o.y + o.w / 2 + ((x / 34) % 2 ? 5 : -5), 7, 4, 0, 0, 7); ctx.fill(); }
-  // Lumbung nusantara (kiri atas, tidak menutupi HUD): badan kayu di atas
-  // tiang (panggung), atap curam bertingkat ala joglo, dinding anyaman.
+  // Lumbung nusantara: panggung kayu, atap joglo bertingkat.
   const hx = 150, hy = 120;
   ctx.fillStyle = 'rgba(0,0,0,0.15)';
   ctx.beginPath(); ctx.ellipse(hx + 36, hy + 74, 44, 8, 0, 0, 7); ctx.fill();
@@ -1625,11 +1892,186 @@ function drawSellBox() {
   if (nearSellBox()) text('Tekan E untuk jual semua', b.x + b.w / 2, b.y + b.h + 22, 12, PAL.teks, 'center', true);
 }
 
+function drawKitchen() {
+  // DAPUR OLAHAN: gubuk + tungku + cerobong berasap + bar progres masak.
+  const k = KITCHEN;
+  const owned = S.upgrades.dapur;
+  // Bayangan tanah.
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(k.x + k.w / 2, k.y + k.h + 5, k.w / 2 + 4, 8, 0, 0, 7); ctx.fill();
+  if (!owned) {
+    // Lahan kosong + papan penanda: dapur dibuka lewat upgrade toko.
+    ctx.fillStyle = 'rgba(217,188,138,0.65)';
+    rr(k.x + 6, k.y + 34, k.w - 12, k.h - 38, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(138,90,51,0.6)'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#8a5a33'; ctx.fillRect(k.x + k.w / 2 - 2.5, k.y + 40, 5, 34);
+    ctx.fillStyle = PAL.krem; rr(k.x + 12, k.y + 8, k.w - 24, 34, 6); ctx.fill();
+    ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 2; ctx.stroke();
+    text('DAPUR OLAHAN', k.x + k.w / 2, k.y + 20, 12, PAL.cokelatTua, 'center', true);
+    text('Beli di toko • Lv ' + CONFIG.KITCHEN_CFG.level, k.x + k.w / 2, k.y + 34, 10, '#8a7a5c', 'center');
+    return;
+  }
+  // Uap/asap cerobong (di belakang atap).
+  S.steamPuffs.forEach(pf => {
+    ctx.globalAlpha = 0.5 * (1 - pf.t / pf.life);
+    ctx.fillStyle = '#f4f6f2';
+    ctx.beginPath(); ctx.arc(pf.x, pf.y, pf.r, 0, 7); ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+  // Badan gubuk kayu.
+  ctx.fillStyle = '#b98a5a'; rr(k.x + 6, k.y + 30, k.w - 12, k.h - 30, 5); ctx.fill();
+  ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 2.4; ctx.stroke();
+  ctx.strokeStyle = 'rgba(122,82,48,0.5)'; ctx.lineWidth = 1.4; // papan dinding
+  for (let wy = k.y + 42; wy < k.y + k.h - 6; wy += 11) { ctx.beginPath(); ctx.moveTo(k.x + 10, wy); ctx.lineTo(k.x + k.w - 10, wy); ctx.stroke(); }
+  // Atap jerami miring.
+  ctx.fillStyle = '#c9a13d';
+  ctx.beginPath();
+  ctx.moveTo(k.x - 4, k.y + 34); ctx.lineTo(k.x + k.w / 2, k.y + 6); ctx.lineTo(k.x + k.w + 4, k.y + 34);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,115,45,0.65)'; ctx.lineWidth = 1.4;
+  [-30, -14, 2, 18, 34].forEach(dx => {
+    ctx.beginPath(); ctx.moveTo(k.x + k.w / 2 + dx * 0.3, k.y + 14); ctx.lineTo(k.x + k.w / 2 + dx, k.y + 32); ctx.stroke();
+  });
+  // Cerobong bata di kanan atap.
+  const cp = chimneyPos();
+  ctx.fillStyle = '#a05c3a'; rr(cp.x - 7, cp.y + 2, 14, 26, 2); ctx.fill();
+  ctx.strokeStyle = '#7a4230'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = '#8a4a2e'; rr(cp.x - 9, cp.y - 2, 18, 6, 2); ctx.fill();
+  // Tungku: mulut api menyala saat memasak.
+  const anyCooking = S.cooking.some(b => !b.done);
+  ctx.fillStyle = '#5d4a38'; rr(k.x + 16, k.y + 56, 40, 32, 8); ctx.fill(); // badan tungku batu
+  ctx.strokeStyle = '#3d2f22'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = anyCooking ? '#f2762e' : '#2e241a'; // mulut tungku
+  ctx.beginPath(); ctx.arc(k.x + 36, k.y + 74, 10, Math.PI, 0); ctx.lineTo(k.x + 46, k.y + 86); ctx.lineTo(k.x + 26, k.y + 86); ctx.closePath(); ctx.fill();
+  if (anyCooking) { // lidah api berdenyut
+    const fl = 1 + Math.sin(S.time * 9) * 0.18;
+    ctx.fillStyle = '#ffb03a';
+    ctx.beginPath(); ctx.ellipse(k.x + 36, k.y + 78, 5.4, 7 * fl, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ffe08a';
+    ctx.beginPath(); ctx.ellipse(k.x + 36, k.y + 80, 2.8, 4.4 * fl, 0, 0, 7); ctx.fill();
+  }
+  // Panci di atas tungku.
+  ctx.fillStyle = '#6e7b8a'; rr(k.x + 24, k.y + 44, 24, 12, 3); ctx.fill();
+  ctx.fillStyle = '#57636f'; rr(k.x + 22, k.y + 42, 28, 4.5, 2); ctx.fill();
+  // Jendela + pintu.
+  ctx.fillStyle = '#f6e3a1'; rr(k.x + 68, k.y + 46, 18, 16, 3); ctx.fill();
+  ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.fillStyle = '#7a5230'; rr(k.x + 96, k.y + 50, 22, 38, 3); ctx.fill();
+  ctx.fillStyle = PAL.emas; ctx.beginPath(); ctx.arc(k.x + 100, k.y + 69, 2, 0, 7); ctx.fill();
+  // Papan tanda DAPUR.
+  ctx.fillStyle = PAL.krem; rr(k.x + 30, k.y - 2, 74, 20, 5); ctx.fill();
+  ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 2; ctx.stroke();
+  text('DAPUR', k.x + 67, k.y + 8, 12.5, PAL.cokelatTua, 'center', true);
+  // Bar progres + ikon selesai di atas dapur (per batch).
+  S.cooking.forEach((b, i) => {
+    const rec = RECIPE_BY_ID[b.recipe];
+    const bx = k.x + 8 + i * 66, by = k.y - 34;
+    ctx.fillStyle = PAL.panel; rr(bx, by, 60, 26, 6); ctx.fill();
+    ctx.strokeStyle = PAL.panelGaris; ctx.lineWidth = 1.6; ctx.stroke();
+    drawProcessedIcon(rec, bx + 12, by + 13, 17);
+    if (b.done) {
+      const bob = Math.sin(S.time * 4 + i) * 1.6;
+      ctx.fillStyle = PAL.emas; ctx.beginPath(); ctx.arc(bx + 44, by + 10 + bob, 7.5, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
+      text('!', bx + 44, by + 10 + bob, 11, '#6b4e12', 'center', true);
+      text('Ambil (E)', bx + 42, by + 21, 8.5, '#8a6d1f', 'center', true);
+    } else {
+      ctx.fillStyle = '#e6d9b8'; rr(bx + 23, by + 8, 32, 9, 4); ctx.fill();
+      ctx.fillStyle = '#f2762e'; rr(bx + 23, by + 8, 32 * clamp(b.t / CONFIG.KITCHEN_CFG.cookSeconds, 0, 1), 9, 4); ctx.fill();
+      text(Math.ceil(CONFIG.KITCHEN_CFG.cookSeconds - b.t) + 's', bx + 39, by + 21, 8.5, '#8a7a5c', 'center', true);
+    }
+  });
+  if (nearKitchen() && !S.kitchenPanel) {
+    text(S.cooking.some(b => b.done) ? 'E: ambil olahan' : 'E: masak olahan', k.x + k.w / 2, k.y + k.h + 16, 12, PAL.teks, 'center', true);
+  }
+}
+function drawHoneyIcon(x, y, s) {
+  // Toples madu: kaca berisi madu emas + tutup kayu + tetesan madu.
+  ctx.fillStyle = '#f7c948'; rr(x - s * 0.34, y - s * 0.3, s * 0.68, s * 0.62, s * 0.16); ctx.fill();
+  ctx.fillStyle = '#e8a51c'; rr(x - s * 0.34, y + s * 0.05, s * 0.68, s * 0.27, s * 0.14); ctx.fill();
+  ctx.fillStyle = '#a9743c'; rr(x - s * 0.38, y - s * 0.44, s * 0.76, s * 0.16, s * 0.06); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; rr(x - s * 0.24, y - s * 0.2, s * 0.13, s * 0.38, s * 0.06); ctx.fill();
+  ctx.fillStyle = '#f2b63d';
+  ctx.beginPath(); ctx.ellipse(x + s * 0.3, y + s * 0.36, s * 0.1, s * 0.16, 0, 0, 7); ctx.fill();
+}
+function drawHive() {
+  // Sarang lebah: kotak bertingkat + atap + tanda; chip emas = madu siap.
+  const hp = hivePos(), x = hp.x, y = hp.y;
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.beginPath(); ctx.ellipse(x, y + 40, 34, 7, 0, 0, 7); ctx.fill();
+  if (!S.upgrades.lebah) {
+    ctx.fillStyle = 'rgba(217,188,138,0.65)';
+    rr(x - 30, y - 6, 60, 44, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(138,90,51,0.6)'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#8a5a33'; ctx.fillRect(x - 2.5, y + 2, 5, 26);
+    ctx.fillStyle = PAL.krem; rr(x - 46, y - 34, 92, 32, 6); ctx.fill();
+    ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 2; ctx.stroke();
+    text('SARANG LEBAH', x, y - 22, 11, PAL.cokelatTua, 'center', true);
+    text('Beli di toko • Lv ' + CONFIG.BEE_CFG.level, x, y - 9, 9.5, '#8a7a5c', 'center');
+    return;
+  }
+  // Kaki penyangga + papan alas.
+  ctx.fillStyle = '#7a5230';
+  ctx.fillRect(x - 24, y + 22, 6, 16); ctx.fillRect(x + 18, y + 22, 6, 16);
+  ctx.fillStyle = '#8a5a33'; rr(x - 32, y + 16, 64, 8, 3); ctx.fill();
+  // Kotak sarang bertingkat (3 tingkat, makin sempit ke atas).
+  const tiers = [[-28, 56], [-24, 48], [-20, 40]];
+  tiers.forEach((t, i) => {
+    const ty = y + 16 - (i + 1) * 15;
+    ctx.fillStyle = i % 2 ? '#e3b45e' : '#eec97a';
+    rr(x + t[0], ty, t[1], 15, 3); ctx.fill();
+    ctx.strokeStyle = '#a9743c'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.strokeStyle = 'rgba(169,116,60,0.55)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x + t[0] + 3, ty + 7.5); ctx.lineTo(x + t[0] + t[1] - 3, ty + 7.5); ctx.stroke();
+  });
+  // Atap miring.
+  ctx.fillStyle = '#b98a5a';
+  ctx.beginPath();
+  ctx.moveTo(x - 26, y - 28); ctx.lineTo(x, y - 42); ctx.lineTo(x + 26, y - 28);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 2; ctx.stroke();
+  // Lubang masuk + landasan kecil.
+  ctx.fillStyle = '#3d2b1a'; rr(x - 9, y + 6, 18, 7, 3); ctx.fill();
+  ctx.fillStyle = '#a9743c'; rr(x - 13, y + 13, 26, 4, 2); ctx.fill();
+  // Papan tanda SARANG LEBAH.
+  ctx.fillStyle = PAL.krem; rr(x - 42, y - 62, 84, 18, 5); ctx.fill();
+  ctx.strokeStyle = PAL.cokelatTua; ctx.lineWidth = 2; ctx.stroke();
+  text('SARANG LEBAH', x, y - 53, 11, PAL.cokelatTua, 'center', true);
+  // Chip madu siap diambil.
+  if (S.hiveHoney > 0) {
+    const bob = Math.sin(S.time * 4) * 1.6;
+    ctx.fillStyle = PAL.panel; rr(x - 30, y - 92 + bob, 60, 26, 6); ctx.fill();
+    ctx.strokeStyle = PAL.panelGaris; ctx.lineWidth = 1.6; ctx.stroke();
+    drawHoneyIcon(x - 18, y - 79 + bob, 17);
+    ctx.fillStyle = PAL.emas; ctx.beginPath(); ctx.arc(x + 14, y - 83 + bob, 7.5, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.4; ctx.stroke();
+    text('!', x + 14, y - 83 + bob, 11, '#6b4e12', 'center', true);
+    text('Ambil (E)', x + 12, y - 72 + bob, 8.5, '#8a6d1f', 'center', true);
+  }
+  if (nearHive()) text(S.hiveHoney > 0 ? 'E: ambil madu' : 'Sarang lebah — madu sedang dibuat', x, y + 56, 12, PAL.teks, 'center', true);
+}
+function drawBees() {
+  // Lebah kecil: badan kuning bergaris hitam, sayap putih bergetar.
+  if (!S.upgrades.lebah || !S.bees) return;
+  S.bees.forEach(b => {
+    const bx = b.x + Math.sin(S.time * 7 + b.ph) * 2.5;
+    const by = b.y + Math.cos(S.time * 9 + b.ph) * 2;
+    const flap = Math.abs(Math.sin(S.time * 26 + b.ph));
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.beginPath(); ctx.ellipse(bx - 3, by - 5 - flap * 2, 4.5, 2.2 + flap * 1.4, -0.5, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(bx + 3, by - 5 - flap * 2, 4.5, 2.2 + flap * 1.4, 0.5, 0, 7); ctx.fill();
+    ctx.fillStyle = '#f7c948';
+    ctx.beginPath(); ctx.ellipse(bx, by, 8, 5.6, 0, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#3d2b1a'; ctx.lineWidth = 1.9;
+    ctx.beginPath(); ctx.moveTo(bx - 2.5, by - 5.2); ctx.lineTo(bx - 2.5, by + 5.2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bx + 2.5, by - 5.2); ctx.lineTo(bx + 2.5, by + 5.2); ctx.stroke();
+    ctx.fillStyle = '#3d2b1a';
+    ctx.beginPath(); ctx.arc(bx + (b.tx >= b.x ? 7.5 : -7.5), by - 0.5, 2.6, 0, 7); ctx.fill();
+  });
+}
 function canColors() { return CAN_TIERS[S.canTier - 1]; }
 function drawCanShape(tier) {
-  // Kaleng penyiram (koordinat lokal, asal di gagang tangan): bentuk & warna
-  // berbeda per tingkat — Kayu cokelat berikat, Tembaga oranye mengkilap,
-  // Emas kuning cerah dengan bintang.
+  // Kaleng penyiram per tingkat (Kayu/Tembaga/Emas), asal di gagang.
   const col = CAN_TIERS[tier - 1];
   ctx.fillStyle = col.body; rr(-3, 4, 23, 17, 4); ctx.fill();
   ctx.strokeStyle = col.dark; ctx.lineWidth = 1.4; ctx.stroke();
@@ -1741,8 +2183,7 @@ function drawPests() {
 }
 
 function drawGreenhouse() {
-  // Rumah kaca terbaca sebagai BANGUNAN: kaca tint hijau-biru transparan,
-  // rangka tebal, atap berlekuk (melengkung), label jelas di papan atas.
+  // Rumah kaca: kaca tint hijau-biru, rangka tebal, atap melengkung.
   if (!S.upgrades.rumahkaca) return;
   const o = gridOrigin();
   const gx = o.x - 24, gy = o.y - 34, gw = o.w + 48, gh = o.w + 50;
@@ -1930,7 +2371,7 @@ function drawSkyOverlay() {
   S.rainDrops.forEach(d => { ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - 3, d.y + 11); ctx.stroke(); });
 }
 
-/* ============================ HUD & PANEL ============================ */
+/* ============ HUD & PANEL ============ */
 function panel(x, y, w, h) {
   ctx.fillStyle = PAL.panel; rr(x, y, w, h, 10); ctx.fill();
   ctx.strokeStyle = PAL.panelGaris; ctx.lineWidth = 2; ctx.stroke();
@@ -2028,10 +2469,7 @@ function drawQuests() {
   });
 }
 function seedIcon(def, x, y, s) {
-  // Ikon bibit: bentuk tanaman khas tiap jenis (wortel kerucut oranye,
-  // tomat bulat merah, cabai memanjang, jagung bertongkol, stroberi
-  // bertitik, labu bergerigi, bunga matahari berkelopak, anggur
-  // bergerombol) di atas kantong bibit.
+  // Ikon bibit: bentuk tanaman khas tiap jenis di atas kantong bibit.
   ctx.fillStyle = '#e8dcc0'; rr(x - s / 2, y - s / 2, s, s, 5); ctx.fill();
   ctx.strokeStyle = 'rgba(138,90,51,0.5)'; ctx.lineWidth = 1.2; ctx.stroke();
   drawHarvestIcon(def, x, y + s * 0.04, s * 0.92);
@@ -2117,10 +2555,86 @@ function drawHarvestIcon(def, x, y, s) {
   }
   ctx.restore();
 }
+function drawProcessedIcon(rec, x, y, s) {
+  // Ikon olahan: bentuk khas tiap resep.
+  ctx.save();
+  ctx.translate(x, y);
+  const u = s / 24; // skala dasar 24px
+  ctx.scale(u, u);
+  switch (rec.id) {
+    case 'sambal': // toples sambal merah + tutup cokelat
+      ctx.fillStyle = '#b03a2e'; rr(-6.5, -10, 13, 4.5, 2); ctx.fill(); // tutup
+      ctx.fillStyle = '#d92b2b'; rr(-7.5, -5.5, 15, 15, 3.5); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)'; rr(-5, -3, 3, 10, 1.5); ctx.fill();
+      ctx.fillStyle = '#fdf6e3'; rr(-4.5, 0, 9, 6.5, 2); ctx.fill(); // label
+      ctx.strokeStyle = '#d92b2b'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-2.4, 1.6); ctx.quadraticCurveTo(1.6, 2.6, 2.4, 5.4); ctx.stroke();
+      break;
+    case 'saus': // botol saus: leher + badan merah-oranye
+      ctx.fillStyle = '#8a5a33'; rr(-2.6, -11, 5.2, 3.6, 1.4); ctx.fill(); // tutup botol
+      ctx.fillStyle = '#e64533';
+      ctx.beginPath();
+      ctx.moveTo(-2.4, -7.4); ctx.lineTo(2.4, -7.4); ctx.lineTo(2.4, -3.5);
+      ctx.quadraticCurveTo(6.5, -1, 6.5, 3); ctx.lineTo(6.5, 8);
+      ctx.quadraticCurveTo(6.5, 10, 4.5, 10); ctx.lineTo(-4.5, 10);
+      ctx.quadraticCurveTo(-6.5, 10, -6.5, 8); ctx.lineTo(-6.5, 3);
+      ctx.quadraticCurveTo(-6.5, -1, -2.4, -3.5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)'; rr(-4.4, -1, 2.4, 8, 1.2); ctx.fill();
+      ctx.fillStyle = '#fdf6e3'; rr(-4.6, 2.4, 9.2, 5.4, 1.8); ctx.fill();
+      ctx.fillStyle = '#e64533'; ctx.beginPath(); ctx.arc(0, 5.1, 1.9, 0, 7); ctx.fill();
+      break;
+    case 'selai': // toples selai merah muda + tutup kotak-kotak
+      ctx.fillStyle = '#e84a6f'; rr(-7.5, -4.5, 15, 14, 3.5); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)'; rr(-5, -2, 3, 9, 1.5); ctx.fill();
+      ctx.fillStyle = '#f7c8d4'; rr(-6.8, -10, 13.6, 5.6, 2); ctx.fill(); // tutup kain
+      ctx.strokeStyle = '#e84a6f'; ctx.lineWidth = 1.1;
+      [-4, 0, 4].forEach(dx => { ctx.beginPath(); ctx.moveTo(dx, -10); ctx.lineTo(dx, -4.4); ctx.stroke(); });
+      ctx.fillStyle = '#fdf6e3'; rr(-4.5, 1, 9, 6, 2); ctx.fill();
+      ctx.fillStyle = '#e84a6f'; ctx.beginPath(); ctx.arc(0, 4, 2.2, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffe3ec'; ctx.beginPath(); ctx.arc(-0.7, 3.2, 0.8, 0, 7); ctx.fill();
+      break;
+    case 'sirup': // botol sirup ungu tinggi + gabus
+      ctx.fillStyle = '#c9a06b'; rr(-2.4, -11.5, 4.8, 3.4, 1.2); ctx.fill(); // gabus
+      ctx.fillStyle = '#8e5bb5';
+      ctx.beginPath();
+      ctx.moveTo(-2.2, -8.2); ctx.lineTo(2.2, -8.2); ctx.lineTo(2.2, -4);
+      ctx.quadraticCurveTo(5.6, -1.4, 5.6, 2); ctx.lineTo(5.6, 8.4);
+      ctx.quadraticCurveTo(5.6, 10.2, 3.8, 10.2); ctx.lineTo(-3.8, 10.2);
+      ctx.quadraticCurveTo(-5.6, 10.2, -5.6, 8.4); ctx.lineTo(-5.6, 2);
+      ctx.quadraticCurveTo(-5.6, -1.4, -2.2, -4); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)'; rr(-3.6, -1.5, 2.2, 9, 1.1); ctx.fill();
+      ctx.fillStyle = '#fdf6e3'; rr(-4, 2.6, 8, 5.2, 1.8); ctx.fill();
+      ctx.fillStyle = '#8e5bb5';
+      [[-1.4,4.4],[1.4,4.4],[0,6.2]].forEach(pt => { ctx.beginPath(); ctx.arc(pt[0], pt[1], 1.3, 0, 7); ctx.fill(); });
+      break;
+    case 'kolak': // mangkuk kolak oranye + potongan pisang
+      ctx.fillStyle = '#f6a93b'; // isi kolak
+      ctx.beginPath(); ctx.ellipse(0, -2.4, 9.6, 3.4, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffe9a8'; // potongan pisang
+      [[-4.6,-3],[0.4,-4],[4.8,-2.6]].forEach(pt => { ctx.beginPath(); ctx.ellipse(pt[0], pt[1], 2.3, 1.4, 0.4, 0, 7); ctx.fill(); });
+      ctx.fillStyle = '#ef7d1a'; // badan mangkuk
+      ctx.beginPath();
+      ctx.moveTo(-10.5, -2.4);
+      ctx.quadraticCurveTo(-9, 7.5, 0, 8.6);
+      ctx.quadraticCurveTo(9, 7.5, 10.5, -2.4);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.beginPath(); ctx.ellipse(-4.6, 2.6, 2.2, 3.4, 0.3, 0, 7); ctx.fill();
+      ctx.fillStyle = '#c65f10'; rr(-4.5, 8.4, 9, 2.2, 1); ctx.fill(); // alas mangkuk
+      break;
+    case 'selaimadu': // toples selai madu emas + tutup kayu + titik stroberi
+      ctx.fillStyle = '#f2b63d'; rr(-7.5, -4.5, 15, 14, 3.5); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.35)'; rr(-5, -2, 3, 9, 1.5); ctx.fill();
+      ctx.fillStyle = '#a9743c'; rr(-6.8, -10, 13.6, 5.6, 2); ctx.fill();
+      ctx.fillStyle = '#fdf6e3'; rr(-4.5, 1, 9, 6, 2); ctx.fill();
+      ctx.fillStyle = '#e84a6f'; ctx.beginPath(); ctx.arc(0, 4, 2.2, 0, 7); ctx.fill();
+      ctx.fillStyle = '#f7c948'; ctx.beginPath(); ctx.ellipse(5.6, 8.6, 1.6, 2.4, 0, 0, 7); ctx.fill();
+      break;
+  }
+  ctx.restore();
+}
 function drawHotbar() {
-  // Hotbar permanen: chip penyiram + bibit (terpilih) + pupuk + hasil panen.
-  // Lebar konten dihitung lalu dipusatkan agar padding kiri-kanan sama
-  // dan semua slot muat di dalam panel.
+  // Hotbar permanen: penyiram + bibit + pupuk + panen, dipusatkan.
   const y = 636, h = 76, px = 196, pw = 888;
   panel(px, y, pw, h);
   const CHIP = 56, SEED = 46, SEED_PITCH = 51, FERT = 46, HARV = 36, HARV_PITCH = 40;
@@ -2178,7 +2692,7 @@ function drawOrder() {
   // Panel Pesanan Pasar: potret pedagang + gelembung ucapan, ringkas di HUD
   // (di bawah panel quest, sisi kanan).
   if (!S.order) return;
-  const o = S.order, def = CROP_BY_ID[o.crop];
+  const o = S.order;
   const qh = S.quests.length ? 34 + S.quests.length * 30 : 0;
   const x = 1052, y = 110 + qh + 10, w = 218, h = 92;
   panel(x, y, w, h);
@@ -2203,12 +2717,87 @@ function drawOrder() {
     text('Terima kasih! ✓', x + 56, y + 42, 12, '#4e7a2e', 'left', true);
     text('Pesanan baru besok.', x + 56, y + 56, 11, '#8a7a5c', 'left');
   } else {
-    text('Butuh ' + o.qty + ' ' + def.nama + ' ' + '★'.repeat(o.stars) + '!', x + 56, y + 42, 12, PAL.teks, 'left', true);
+    text('Butuh ' + o.qty + ' ' + orderName() + ' ' + '★'.repeat(o.stars) + '!', x + 56, y + 42, 12, PAL.teks, 'left', true);
     text('Bonus: +' + orderPay() + ' koin', x + 56, y + 56, 11, '#8a6d1f', 'left', true);
   }
   // Stok + petunjuk penuhi.
-  const have = S.harvest[o.crop][o.stars - 1];
+  const have = orderHave();
   text(o.done ? 'Selesai hari ini' : 'Punya: ' + have + '/' + o.qty + ' • E di kotak JUAL', x + 12, y + h - 12, 11, canFulfillOrder() ? '#4e7a2e' : '#8a7a5c', 'left', canFulfillOrder());
+}
+function drawOlahanPanel() {
+  // Panel OLAHAN selalu terlihat (sisi kanan, di bawah pesanan pasar,
+  // di atas hotbar): ikon + jumlah tiap olahan + bintang terbaik.
+  const qh = S.quests.length ? 34 + S.quests.length * 30 : 0;
+  const oy = S.order ? 110 + qh + 10 + 92 : 110 + qh;
+  const x = 1052, y = oy + 10, w = 218, h = 30 + (RECIPES.length + 1) * 21;
+  panel(x, y, w, h);
+  text('OLAHAN', x + 12, y + 15, 13, PAL.teks, 'left', true);
+  if (!S.upgrades.dapur) text('(Lv ' + CONFIG.KITCHEN_CFG.level + ')', x + w - 12, y + 15, 10, '#8a7a5c', 'right');
+  RECIPES.forEach((rec, i) => {
+    const yy = y + 38 + i * 21;
+    drawProcessedIcon(rec, x + 18, yy, 17);
+    text(rec.nama, x + 34, yy, 11.5, PAL.teks, 'left');
+    const best = processedBestStar(rec.id);
+    if (best > 0) text('★'.repeat(best), x + w - 34, yy, 10.5, '#b8860b', 'right', true);
+    text('x' + processedCount(rec.id), x + w - 12, yy, 11.5, PAL.teks, 'right', true);
+  });
+  // Baris madu dari sarang lebah (dijual / bahan Selai Madu).
+  const hy = y + 38 + RECIPES.length * 21;
+  drawHoneyIcon(x + 18, hy, 17);
+  text('Madu', x + 34, hy, 11.5, PAL.teks, 'left');
+  if (!S.upgrades.lebah) text('(Lv ' + CONFIG.BEE_CFG.level + ')', x + w - 34, hy, 10, '#8a7a5c', 'right');
+  text('x' + (S.honey || 0), x + w - 12, hy, 11.5, PAL.teks, 'right', true);
+}
+function drawKitchenPanel() {
+  // Panel kecil pilih resep: muncul saat E di dekat dapur. Klik baris
+  // resep untuk mulai memasak; batch selesai bisa diambil dari sini.
+  if (!S.kitchenPanel || !S.upgrades.dapur || S.shopOpen || S.helpOpen || S.victory) return;
+  const x = 196, y = 196, w = 330, h = 64 + RECIPES.length * 44 + (S.cooking.length ? 10 + S.cooking.length * 26 : 0);
+  panel(x, y, w, h);
+  text('DAPUR OLAHAN', x + 14, y + 20, 15, PAL.teks, 'left', true);
+  text('3 panen → 1 olahan', x + w - 48, y + 20, 11, '#8a7a5c', 'right');
+  const cx = x + w - 40, cy = y + 8;
+  ctx.fillStyle = PAL.merah; rr(cx, cy, 28, 24, 6); ctx.fill();
+  text('✕', cx + 14, cy + 12, 12, '#fff', 'center', true);
+  S.uiButtons.push({ x: cx, y: cy, w: 28, h: 24, action: () => { S.kitchenPanel = false; } });
+  RECIPES.forEach((rec, i) => {
+    const ry = y + 36 + i * 44;
+    const def = CROP_BY_ID[rec.crop];
+    const stars = cookableStar(rec);
+    const full = S.cooking.length >= CONFIG.KITCHEN_CFG.maxBatch;
+    ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
+    rr(x + 10, ry, w - 20, 40, 7); ctx.fill();
+    drawProcessedIcon(rec, x + 32, ry + 20, 26);
+    text(rec.nama, x + 52, ry + 13, 13.5, PAL.teks, 'left', true);
+    const stock = stars ? 'bahan ★' + stars + ' x' + S.harvest[rec.crop][stars - 1] : 'butuh 3 ' + def.nama + ' ★ sama';
+    text(stock + ' • jual ' + processedPriceOf(rec, stars || 1) + 'K', x + 52, ry + 29, 10.5, '#8a7a5c', 'left');
+    const bx = x + w - 76, by = ry + 6;
+    text('punya ' + processedCount(rec.id), bx - 8, ry + 20, 11.5, PAL.teks, 'right');
+    const can = stars > 0 && !full;
+    ctx.fillStyle = can ? '#f2762e' : '#c9c2ae';
+    rr(bx, by, 62, 28, 6); ctx.fill();
+    text(full ? 'Penuh' : 'Masak', bx + 31, by + 14, 12.5, '#fff', 'center', true);
+    if (can) S.uiButtons.push({ x: bx, y: by, w: 62, h: 28, action: () => startCook(rec) });
+  });
+  // Batch yang sedang dimasak / selesai.
+  let byy = y + 36 + RECIPES.length * 44 + 4;
+  S.cooking.forEach((b, i) => {
+    const rec = RECIPE_BY_ID[b.recipe];
+    drawProcessedIcon(rec, x + 24, byy + 10, 16);
+    text(rec.nama + ' ★' + b.stars, x + 40, byy + 10, 11.5, PAL.teks, 'left', true);
+    if (b.done) {
+      const bx = x + w - 76;
+      ctx.fillStyle = '#7ab648'; rr(bx, byy - 2, 62, 24, 6); ctx.fill();
+      text('Ambil', bx + 31, byy + 10, 12, '#fff', 'center', true);
+      S.uiButtons.push({ x: bx, y: byy - 2, w: 62, h: 24, action: () => collectCook(i) });
+    } else {
+      ctx.fillStyle = '#e6d9b8'; rr(x + 150, byy + 5, 100, 10, 5); ctx.fill();
+      ctx.fillStyle = '#f2762e'; rr(x + 150, byy + 5, 100 * clamp(b.t / CONFIG.KITCHEN_CFG.cookSeconds, 0, 1), 10, 5); ctx.fill();
+      text(Math.ceil(CONFIG.KITCHEN_CFG.cookSeconds - b.t) + 's', x + 258, byy + 10, 11, '#8a7a5c', 'left', true);
+    }
+    byy += 26;
+  });
+  text('Esc / E untuk tutup', x + w / 2, y + h - 12, 10.5, '#8a7a5c', 'center');
 }
 function drawTutorial() {
   // Tutorial 3 langkah di awal; bisa dilewati dengan tombol Lewati.
@@ -2235,9 +2824,16 @@ function drawSellList() {
   CROPS.forEach(def => {
     for (let s = 3; s >= 1; s--) {
       const n = S.harvest[def.id][s - 1];
-      if (n > 0) { const val = n * sellPriceOf(def, s); total += val; rows.push({ def, s, n, val }); }
+      if (n > 0) { const val = n * sellPriceOf(def, s); total += val; rows.push({ def, rec: null, s, n, val }); }
     }
   });
+  RECIPES.forEach(rec => {
+    for (let s = 3; s >= 1; s--) {
+      const n = S.processed[rec.id][s - 1];
+      if (n > 0) { const val = n * processedPriceOf(rec, s); total += val; rows.push({ def: null, rec, s, n, val }); }
+    }
+  });
+  if (S.honey > 0) { const val = S.honey * CONFIG.BEE_CFG.honeyPrice; total += val; rows.push({ def: null, rec: null, honey: true, s: 0, n: S.honey, val }); }
   if (!rows.length) return;
   const w = 232, h = 34 + rows.length * 18 + 22;
   const x = 10, y = Math.max(110, SELL_BOX.y - h - 34);
@@ -2245,9 +2841,11 @@ function drawSellList() {
   text('Daftar Jual', x + 12, y + 16, 13, PAL.teks, 'left', true);
   rows.forEach((row, i) => {
     const yy = y + 38 + i * 18;
-    drawHarvestIcon(row.def, x + 20, yy, 16);
-    text(row.def.nama, x + 34, yy, 11, PAL.teks, 'left');
-    text('★'.repeat(row.s), x + 118, yy, 10, '#b8860b', 'left', true);
+    if (row.honey) drawHoneyIcon(x + 20, yy, 16);
+    else if (row.rec) drawProcessedIcon(row.rec, x + 20, yy, 16);
+    else drawHarvestIcon(row.def, x + 20, yy, 16);
+    text(row.honey ? 'Madu' : (row.rec ? row.rec.nama : row.def.nama), x + 34, yy, 11, PAL.teks, 'left');
+    if (row.s > 0) text('★'.repeat(row.s), x + 118, yy, 10, '#b8860b', 'left', true);
     text('x' + row.n, x + 158, yy, 11, PAL.teks, 'left');
     text(row.val + 'K', x + w - 12, yy, 11, PAL.teks, 'right', true);
   });
@@ -2259,7 +2857,8 @@ function drawPlotTooltip() {
   const pa = plotAt(S.mouse.x, S.mouse.y);
   if (!pa) return;
   const p = S.grid[pa.r][pa.c];
-  const w = 196, h = p.crop ? 118 : 78;
+  const pol = p.crop && isPollinated(pa.r, pa.c);
+  const w = 196, h = p.crop ? (pol ? 134 : 118) : 78;
   let x = S.mouse.x + 18, y = S.mouse.y + 16;
   x = clamp(x, 8, CONFIG.W - w - 8);
   y = clamp(y, 108, 628 - h); // tidak menutupi panel HUD atas & hotbar
@@ -2290,7 +2889,8 @@ function drawPlotTooltip() {
   const rate = (1 / def.tumbuh) * season().tumbuhMult * (p.fertilized ? 2 : 1);
   const daysLeft = p.growth >= 1 ? 0 : Math.max(1, Math.ceil((1 - p.growth) / rate));
   text(p.growth >= 1 ? 'Siap dipanen (E)' : 'Sisa ±' + daysLeft + ' hari', x + 12, y + 92, 11.5, '#4e7a2e', 'left', true);
-  text('Kualitas: ' + '★'.repeat(harvestQuality(p)), x + 12, y + 108, 11.5, '#b8860b', 'left', true);
+  text('Kualitas: ' + '★'.repeat(harvestQuality(p, pa.r, pa.c)), x + 12, y + 108, 11.5, '#b8860b', 'left', true);
+  if (pol) text('🐝 Diserbuki lebah', x + 12, y + 124, 11.5, '#8a6d1f', 'left', true);
 }
 function drawCornerButtons() {
   // Tombol mute & reset (kiri bawah) + hint F9 (kanan bawah).
@@ -2362,15 +2962,15 @@ function drawShop() {
   // Kolom upgrade.
   text('Upgrade & Peralatan', x + 442, y + 84, 15, PAL.teks, 'left', true);
   UPGRADES.forEach((u, i) => {
-    const ry = y + 98 + i * 53, locked = S.level < u.level, owned = u.sekali && upgradeOwned(u.id);
+    const ry = y + 98 + i * 44, locked = S.level < u.level, owned = u.sekali && upgradeOwned(u.id);
     ctx.fillStyle = i % 2 ? '#fbf3dd' : '#f4e9cd';
-    rr(x + 436, ry, 366, 47, 7); ctx.fill();
-    text(u.nama + (u.id === 'pupuk' ? ' (punya ' + S.fertilizer + ')' : ''), x + 448, ry + 13, 13, locked ? '#9a8a6a' : PAL.teks, 'left', true);
-    text(u.ket, x + 448, ry + 30, 10, '#8a7a5c', 'left');
-    if (owned) text('Dimiliki ✓', x + 700, ry + 24, 13, '#4e9b47', 'left', true);
-    else if (locked) text('Level ' + u.level, x + 700, ry + 24, 13, '#9a8a6a', 'left', true);
+    rr(x + 436, ry, 366, 40, 7); ctx.fill();
+    text(u.nama + (u.id === 'pupuk' ? ' (punya ' + S.fertilizer + ')' : ''), x + 448, ry + 11, 13, locked ? '#9a8a6a' : PAL.teks, 'left', true);
+    text(u.ket, x + 448, ry + 26, 10, '#8a7a5c', 'left');
+    if (owned) text('Dimiliki ✓', x + 700, ry + 20, 13, '#4e9b47', 'left', true);
+    else if (locked) text('Level ' + u.level, x + 700, ry + 20, 13, '#9a8a6a', 'left', true);
     else {
-      const bx = x + 716, by = ry + 10;
+      const bx = x + 716, by = ry + 6;
       ctx.fillStyle = S.coins >= u.harga ? '#7ab648' : '#c9c2ae';
       rr(bx, by, 76, 28, 6); ctx.fill();
       text(u.harga + 'K', bx + 38, by + 14, 13, '#fff', 'center', true);
@@ -2396,14 +2996,16 @@ function drawHelp() {
     ['E', 'aksi: tanam / siram / panen / usir hama / jual'],
     ['1–8 / roda mouse', 'pilih bibit di hotbar'],
     ['B', 'buka toko bibit & upgrade'],
+    ['E di Dapur', 'masak & ambil olahan (Lv 4)'],
+    ['E di Sarang', 'ambil madu dari sarang lebah (Lv 5)'],
     ['H', 'bantuan ini'],
     ['M', 'suara nyala/mati'],
     ['F6 / F7 / F8 / F9', 'mode demo: menang / malam / akhir / siang'],
     ['Esc', 'tutup panel'],
   ];
   lines.forEach((l, i) => {
-    text(l[0], x + 55, y + 122 + i * 30, 15, PAL.teks, 'left', true);
-    text(l[1], x + 225, y + 122 + i * 30, 15, PAL.teks, 'left');
+    text(l[0], x + 55, y + 118 + i * 27, 15, PAL.teks, 'left', true);
+    text(l[1], x + 225, y + 118 + i * 27, 15, PAL.teks, 'left');
   });
   text('Klik / tekan tombol apa saja untuk mulai bermain', x + w / 2, y + h - 28, 14, '#4e7a2e', 'center', true);
 }
@@ -2439,6 +3041,8 @@ function render(dt) {
   S.uiButtons = [];
   drawBackground();
   drawSellBox();
+  drawKitchen();
+  drawHive();
   drawSprinklers();
   drawGardenPaths();
   forEachPlot((p, r, c) => drawPlot(p, r, c));
@@ -2447,6 +3051,7 @@ function render(dt) {
   drawPests();
   drawAnimal();
   drawFarmer();
+  drawBees();
   drawParticles(dt);
   drawLeaves();
   drawSkyOverlay();
@@ -2457,18 +3062,20 @@ function render(dt) {
   drawCalendar();
   drawQuests();
   drawOrder();
+  drawOlahanPanel();
   drawHotbar();
   drawTutorial();
   drawSellList();
   drawCornerButtons();
   drawPlotTooltip();
   drawNotesAndFloats(dt);
+  drawKitchenPanel();
   if (S.shopOpen) drawShop();
   if (S.helpOpen) drawHelp();
   if (S.victory) drawVictory();
 }
 
-/* ============================== GAME LOOP ============================== */
+/* ============ GAME LOOP ============ */
 function update(dt) {
   S.time += dt;
   if (S.resetArm > 0) S.resetArm -= dt;
@@ -2476,6 +3083,8 @@ function update(dt) {
     updateTime(dt);
     updateWeather(dt);
     updateCrops(dt);
+    updateCooking(dt);
+    updateBees(dt);
     updatePests(dt);
     updateAnimal(dt);
     updateLeaves(dt);
@@ -2503,7 +3112,7 @@ function loop(ts) {
   requestAnimationFrame(loop);
 }
 
-/* ============================== INISIALISASI =========================== */
+/* ============ INISIALISASI ============ */
 S = newGame();
 if (!loadGame()) { rollShopPrices(); makeQuests(); makeOrder(); ensureForecast(); }
 requestAnimationFrame(loop);
